@@ -1,4 +1,4 @@
-# GhostMonitor v1.0.0 (Astez `.az`)
+# GhostMonitor v2.0.0 (Astez `.az`)
 
 **GhostMonitor** is an ultra-low-overhead native Windows hardware monitoring desktop application written in **Astez (`.az`)** (`vyloz 0.1.1+`) with thin Win32 kernel & GDI OS integration layers.
 

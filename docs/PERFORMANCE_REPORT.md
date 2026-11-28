@@ -1,4 +1,4 @@
-# GhostMonitor v1.0.0 — Real Hardware Performance & Profiling Report
+# GhostMonitor v2.0.0 — Real Hardware Performance & Profiling Report
 
 All measurements below were collected empirically on live Windows hardware with **zero simulated telemetry**.
 

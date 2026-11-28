@@ -1,4 +1,4 @@
-# GhostMonitor Architecture v1.0.0 (Astez `.az`)
+# GhostMonitor Architecture v2.0.0 (Astez `.az`)
 
 ## 1. Design Philosophy
 

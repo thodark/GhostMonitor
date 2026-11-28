@@ -98,7 +98,7 @@ fn run_once_diagnostics(sensor_exe: str, sensor_port: i64) {
             ts2 := int(raw2["timestamp_ms"])
             report := #{
                 "app": "GhostMonitor",
-                "version": "1.0.0",
+                "version": "2.0.0",
                 "stage": "Complete (Stages 1-7)",
                 "sample_latency_ms": elapsed_ms,
                 "cpu": cpu_mon.process(raw2["cpu"]),
@@ -169,7 +169,7 @@ fn run_actor_loop(
 
     mut latest_snapshot := #{
         "app": "GhostMonitor",
-        "version": "1.0.0",
+        "version": "2.0.0",
         "stage": "Complete",
         "status": "initializing",
         "timestamp_ms": time.ms(),
@@ -249,7 +249,7 @@ fn run_actor_loop(
                     eff_ms := effective_interval_for(cfg, ui_visible, ovl.visible, gaming.active)
                     latest_snapshot = #{
                         "app": "GhostMonitor",
-                        "version": "1.0.0",
+                        "version": "2.0.0",
                         "stage": "Complete",
                         "status": "ok",
                         "timestamp_ms": ts_ms,
@@ -399,7 +399,7 @@ fn run_actor_loop(
             eff_ms := effective_interval_for(cfg, ui_visible, ovl.visible, gaming.active)
             health := #{
                 "ok": true,
-                "version": "1.0.0",
+                "version": "2.0.0",
                 "worker_uptime_ms": time.ms() - boot_ms,
                 "tick_count": tick_count,
                 "last_sample_duration_ms": last_sample_duration_ms,
@@ -468,7 +468,7 @@ fn main() {
         return
     }
 
-    sys.log_info("boot", "Starting GhostMonitor v1.0.0 (Astez Core)", #{
+    sys.log_info("boot", "Starting GhostMonitor v2.0.0 (Astez Core)", #{
         "platform": os.platform(),
         "ui_port": ui_port,
         "sensor_port": sensor_port
