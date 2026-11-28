@@ -1,0 +1,51 @@
+// GhostMonitor — Stage 5 Gaming Mode Engine
+// Reduces non-essential background work, throttles secondary telemetry (Storage/Network),
+// disables non-essential UI animations, and coordinates Compact Overlay + Hotkeys.
+// Strictly NEVER terminates or alters any other user process.
+
+pub type GamingMode {
+    active: bool
+    auto_show_overlay: bool
+    secondary_stride: i64
+    gaming_interval_ms: i64
+}
+
+pub fn new_gaming_mode(active: bool, auto_show_overlay: bool) -> GamingMode {
+    GamingMode(active, auto_show_overlay, 5, 1000)
+}
+
+on GamingMode {
+    pub fn set_active(mut self, enabled: bool) {
+        self.active = enabled
+    }
+
+    pub fn toggle(mut self) -> bool {
+        self.active = not self.active
+        self.active
+    }
+
+    // In Gaming Mode, secondary Storage/Network polls run every 5th tick (lite=true on ticks 1..4)
+    // so core CPU, GPU, and RAM stay fresh with minimal kernel calls.
+    pub fn should_use_lite_sample(self, tick_count: i64) -> bool {
+        if not self.active {
+            return false
+        }
+        if tick_count <= 2 {
+            return false
+        }
+        (tick_count % self.secondary_stride) != 0
+    }
+
+    pub fn status(self) -> Map {
+        #{
+            "implemented": true,
+            "active": self.active,
+            "auto_show_overlay": self.auto_show_overlay,
+            "secondary_stride": self.secondary_stride,
+            "reduce_animations": self.active,
+            "reduce_charts": self.active,
+            "hotkey": "Ctrl+Shift+G",
+            "process_safety": "Read-only monitoring; never alters or terminates user processes"
+        }
+    }
+}

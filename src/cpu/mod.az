@@ -1,0 +1,133 @@
+// GhostMonitor — Real Windows CPU Telemetry Processor
+// Computes exact overall & per-core CPU utilization from NtQuerySystemInformation
+// cumulative 100ns kernel ticks, plus dynamic frequency, topology, and honest thermal status.
+
+fn round1(v: f64) -> f64 = math.floor(v * 10.0 + 0.5) / 10.0
+
+fn clamp_pct(v: f64) -> f64 {
+    if v < 0.0 { return 0.0 }
+    if v > 100.0 { return 100.0 }
+    v
+}
+
+fn sensor_ok(val) {
+    #{"status": "available", "value": val, "reason": nil}
+}
+
+fn sensor_unavailable(reason: str) {
+    #{"status": "unavailable", "value": nil, "reason": reason}
+}
+
+// Windows NtQuerySystemInformation(SystemProcessorPerformanceInformation):
+// KernelTime INCLUDES IdleTime, so:
+//   total_delta = (curr_kernel - prev_kernel) + (curr_user - prev_user)
+//   idle_delta  = (curr_idle - prev_idle)
+//   busy_delta  = total_delta - idle_delta
+pub fn compute_core_pct(prev_tick, curr_tick) -> f64 {
+    d_idle := float(curr_tick["idle"]) - float(prev_tick["idle"])
+    d_kern := float(curr_tick["kernel"]) - float(prev_tick["kernel"])
+    d_user := float(curr_tick["user"]) - float(prev_tick["user"])
+
+    total := d_kern + d_user
+    if total <= 0.0 {
+        return 0.0
+    }
+    busy := total - d_idle
+    pct := (busy / total) * 100.0
+    round1(clamp_pct(pct))
+}
+
+pub type CpuMonitor {
+    has_prev: bool
+    prev_ticks: any
+}
+
+pub fn new_cpu_monitor() -> CpuMonitor {
+    CpuMonitor(false, [])
+}
+
+on CpuMonitor {
+    pub fn process(mut self, raw_cpu) {
+        brand := if raw_cpu.has("brand") and raw_cpu["brand"] != nil {
+            str(raw_cpu["brand"])
+        } else {
+            "Unknown Processor"
+        }
+        physical_cores := if raw_cpu.has("physical_cores") and raw_cpu["physical_cores"] != nil {
+            int(raw_cpu["physical_cores"])
+        } else {
+            0
+        }
+        logical_threads := if raw_cpu.has("logical_threads") and raw_cpu["logical_threads"] != nil {
+            int(raw_cpu["logical_threads"])
+        } else {
+            0
+        }
+
+        ticks := if raw_cpu.has("core_ticks") and raw_cpu["core_ticks"] != nil {
+            raw_cpu["core_ticks"]
+        } else {
+            []
+        }
+
+        mut total_usage := sensor_unavailable("Collecting initial CPU baseline sample")
+        mut per_core := []
+
+        if self.has_prev and ticks.len > 0 and ticks.len == self.prev_ticks.len {
+            mut sum_pct := 0.0
+            for i in 0..ticks.len {
+                pct := compute_core_pct(self.prev_ticks[i], ticks[i])
+                per_core.push(pct)
+                sum_pct += pct
+            }
+            avg := round1(clamp_pct(sum_pct / float(ticks.len)))
+            total_usage = sensor_ok(avg)
+        }
+
+        if ticks.len > 0 {
+            self.prev_ticks = ticks
+            self.has_prev = true
+        }
+
+        freq_mhz := if raw_cpu.has("effective_mhz") and raw_cpu["effective_mhz"] != nil {
+            sensor_ok(round1(float(raw_cpu["effective_mhz"])))
+        } else {
+            sensor_unavailable("CPU frequency counter unavailable")
+        }
+
+        base_mhz := if raw_cpu.has("base_mhz") and raw_cpu["base_mhz"] != nil {
+            sensor_ok(round1(float(raw_cpu["base_mhz"])))
+        } else {
+            sensor_unavailable("CPU base frequency unavailable")
+        }
+
+        core_mhz := if raw_cpu.has("core_mhz") and raw_cpu["core_mhz"] != nil {
+            raw_cpu["core_mhz"]
+        } else {
+            []
+        }
+
+        temperature_c := if raw_cpu.has("temperature_c") and raw_cpu["temperature_c"] != nil {
+            sensor_ok(round1(float(raw_cpu["temperature_c"])))
+        } else {
+            reason := if raw_cpu.has("temperature_reason") and raw_cpu["temperature_reason"] != nil {
+                str(raw_cpu["temperature_reason"])
+            } else {
+                "CPU temperature sensor not supported on this hardware"
+            }
+            sensor_unavailable(reason)
+        }
+
+        #{
+            "brand": brand,
+            "physical_cores": physical_cores,
+            "logical_threads": logical_threads,
+            "usage_pct": total_usage,
+            "per_core_pct": per_core,
+            "frequency_mhz": freq_mhz,
+            "base_mhz": base_mhz,
+            "core_mhz": core_mhz,
+            "temperature_c": temperature_c
+        }
+    }
+}

@@ -1,0 +1,43 @@
+// GhostMonitor — Explicit Sensor Availability Contract
+// Strictly distinguishes "Unavailable" from a real numeric reading of 0.
+
+pub fn available(val) {
+    #{
+        "status": "available",
+        "value": val,
+        "reason": nil
+    }
+}
+
+pub fn unavailable(reason: str) {
+    #{
+        "status": "unavailable",
+        "value": nil,
+        "reason": reason
+    }
+}
+
+pub fn is_available(reading) -> bool {
+    if not reading.has("status") {
+        return false
+    }
+    reading["status"] == "available"
+}
+
+pub fn round1(v: f64) -> f64 {
+    math.floor(v * 10.0 + 0.5) / 10.0
+}
+
+pub fn round2(v: f64) -> f64 {
+    math.floor(v * 100.0 + 0.5) / 100.0
+}
+
+pub fn clamp_pct(v: f64) -> f64 {
+    if v < 0.0 {
+        return 0.0
+    }
+    if v > 100.0 {
+        return 100.0
+    }
+    v
+}

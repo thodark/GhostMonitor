@@ -1,0 +1,90 @@
+// GhostMonitor — Win32 Native Sensor Bridge
+// Manages native/ghost_win32_sensor.exe (--serve loopback mode with lite Gaming Mode support).
+
+pub type Win32Bridge {
+    exe_path: str
+    port: i64
+    serving: bool
+    started: bool
+}
+
+pub fn new_bridge(exe_path: str, port: i64) -> Win32Bridge {
+    Win32Bridge(exe_path, port, false, false)
+}
+
+on Win32Bridge {
+    pub fn start(mut self) -> bool ! str {
+        if not fs.exists(self.exe_path) {
+            return Err("Win32 sensor binary not found at $(self.exe_path)")
+        }
+        exe := self.exe_path
+        port_str := str(self.port)
+        self.started = true
+
+        spawn(() -> {
+            os.exec(exe, ["--serve", port_str])
+            0
+        })
+
+        // Brief head-start so sensor calls listen() before first TCP connect
+        time.sleep(300)
+        ping_url := "http://127.0.0.1:$port_str/ping"
+        for i in 0..15 {
+            res := http.get(ping_url)
+            match res {
+                Ok(resp) => {
+                    if resp["status"] == 200 {
+                        self.serving = true
+                        return Ok(true)
+                    }
+                }
+                Err(_) => {}
+            }
+            time.sleep(150)
+        }
+
+        self.serving = false
+        Ok(false)
+    }
+
+    pub fn fetch_raw_sample(mut self, lite: bool) -> any ! str {
+        if self.serving {
+            port_str := str(self.port)
+            suffix := if lite { "/sample?lite=1" } else { "/sample" }
+            url := "http://127.0.0.1:$port_str$suffix"
+            res := http.get(url)
+            match res {
+                Ok(resp) => {
+                    if resp["status"] == 200 {
+                        parsed := json.parse(resp["body"])!
+                        return Ok(parsed)
+                    }
+                }
+                Err(_) => {
+                    self.serving = false
+                }
+            }
+        }
+
+        if not fs.exists(self.exe_path) {
+            return Err("Win32 sensor binary missing")
+        }
+
+        exec_res := os.exec(self.exe_path, ["--once"])!
+        exit_code := exec_res["code"]
+        if exit_code != 0 {
+            err_out := exec_res["stderr"]
+            return Err("Win32 sensor exited with code $exit_code: $err_out")
+        }
+        parsed := json.parse(exec_res["stdout"])!
+        Ok(parsed)
+    }
+
+    pub fn stop(mut self) {
+        if self.serving {
+            port_str := str(self.port)
+            http.get("http://127.0.0.1:$port_str/shutdown")
+            self.serving = false
+        }
+    }
+}

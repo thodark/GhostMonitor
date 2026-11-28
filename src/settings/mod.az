@@ -1,0 +1,129 @@
+// GhostMonitor — Persistent Local Settings Store
+// Persists configuration to config/settings.json ONLY on explicit user updates.
+
+pub fn default_settings() -> Map {
+    #{
+        "poll_interval_ms": 1000,
+        "reduce_when_minimized": true,
+        "minimized_interval_ms": 5000,
+        "history_capacity": 60,
+        "theme": "obsidian-cyan",
+        "selected_network_id": "",
+        "gaming_mode": false,
+        "gaming_auto_overlay": true,
+        "overlay_enabled": false,
+        "overlay_click_through": false,
+        "overlay_opacity": 215,
+        "overlay_show_cpu": true,
+        "overlay_show_gpu": true,
+        "overlay_show_ram": true,
+        "overlay_show_fps": true,
+        "tray_mode": true,
+        "launch_on_startup": false,
+        "hotkey_toggle_gaming": "Ctrl+Shift+G",
+        "hotkey_toggle_overlay": "Ctrl+Shift+O",
+        "hotkey_toggle_click_through": "Ctrl+Shift+C"
+    }
+}
+
+pub fn clamp_interval(ms: i64) -> i64 {
+    if ms < 250 { return 250 }
+    if ms > 10000 { return 10000 }
+    ms
+}
+
+pub fn clamp_history(cap: i64) -> i64 {
+    if cap < 20 { return 20 }
+    if cap > 300 { return 300 }
+    cap
+}
+
+pub fn clamp_opacity(op: i64) -> i64 {
+    if op < 90 { return 90 }
+    if op > 255 { return 255 }
+    op
+}
+
+pub fn sanitize_settings(raw: Map, current: Map) -> Map {
+    mut merged := default_settings()
+
+    existing_keys := merged.keys()
+    for i in 0..existing_keys.len {
+        k := existing_keys[i]
+        if current.has(k) and current[k] != nil {
+            merged[k] = current[k]
+        }
+    }
+
+    if raw.has("poll_interval_ms") and raw["poll_interval_ms"] != nil {
+        merged["poll_interval_ms"] = clamp_interval(int(raw["poll_interval_ms"]))
+    }
+    if raw.has("minimized_interval_ms") and raw["minimized_interval_ms"] != nil {
+        merged["minimized_interval_ms"] = clamp_interval(int(raw["minimized_interval_ms"]))
+    }
+    if raw.has("reduce_when_minimized") and raw["reduce_when_minimized"] != nil {
+        merged["reduce_when_minimized"] = raw["reduce_when_minimized"]
+    }
+    if raw.has("history_capacity") and raw["history_capacity"] != nil {
+        merged["history_capacity"] = clamp_history(int(raw["history_capacity"]))
+    }
+    if raw.has("theme") and raw["theme"] != nil {
+        t := str(raw["theme"])
+        if t == "obsidian-cyan" or t == "graphite-blue" {
+            merged["theme"] = t
+        }
+    }
+    if raw.has("selected_network_id") and raw["selected_network_id"] != nil {
+        merged["selected_network_id"] = str(raw["selected_network_id"])
+    }
+    if raw.has("gaming_mode") and raw["gaming_mode"] != nil {
+        merged["gaming_mode"] = raw["gaming_mode"]
+    }
+    if raw.has("gaming_auto_overlay") and raw["gaming_auto_overlay"] != nil {
+        merged["gaming_auto_overlay"] = raw["gaming_auto_overlay"]
+    }
+    if raw.has("overlay_enabled") and raw["overlay_enabled"] != nil {
+        merged["overlay_enabled"] = raw["overlay_enabled"]
+    }
+    if raw.has("overlay_click_through") and raw["overlay_click_through"] != nil {
+        merged["overlay_click_through"] = raw["overlay_click_through"]
+    }
+    if raw.has("overlay_opacity") and raw["overlay_opacity"] != nil {
+        merged["overlay_opacity"] = clamp_opacity(int(raw["overlay_opacity"]))
+    }
+    if raw.has("overlay_show_cpu") and raw["overlay_show_cpu"] != nil { merged["overlay_show_cpu"] = raw["overlay_show_cpu"] }
+    if raw.has("overlay_show_gpu") and raw["overlay_show_gpu"] != nil { merged["overlay_show_gpu"] = raw["overlay_show_gpu"] }
+    if raw.has("overlay_show_ram") and raw["overlay_show_ram"] != nil { merged["overlay_show_ram"] = raw["overlay_show_ram"] }
+    if raw.has("overlay_show_fps") and raw["overlay_show_fps"] != nil { merged["overlay_show_fps"] = raw["overlay_show_fps"] }
+    if raw.has("tray_mode") and raw["tray_mode"] != nil { merged["tray_mode"] = raw["tray_mode"] }
+    if raw.has("launch_on_startup") and raw["launch_on_startup"] != nil { merged["launch_on_startup"] = raw["launch_on_startup"] }
+
+    merged
+}
+
+pub fn load_settings(path: str) -> Map {
+    base := default_settings()
+    if not fs.exists(path) {
+        return base
+    }
+    text_res := fs.read_text(path)
+    match text_res {
+        Ok(text) => {
+            parsed_res := json.parse(text)
+            match parsed_res {
+                Ok(parsed) => sanitize_settings(parsed, base)
+                Err(_) => base
+            }
+        }
+        Err(_) => base
+    }
+}
+
+pub fn save_settings(dir: str, path: str, cfg: Map) -> bool ! str {
+    if not fs.exists(dir) {
+        fs.mkdir(dir)!
+    }
+    payload := json.stringify(cfg)
+    fs.write_text(path, payload)!
+    Ok(true)
+}

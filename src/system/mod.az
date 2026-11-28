@@ -1,0 +1,28 @@
+// GhostMonitor — System Module Barrel & Core Helpers
+
+import ring_buffer as rb
+import sensor as sen
+import logger as log
+import win32_bridge as bridge
+
+pub fn new_ring(capacity: i64) = rb.new_ring(capacity)
+pub fn available(val) = sen.available(val)
+pub fn unavailable(reason: str) = sen.unavailable(reason)
+pub fn is_available(reading) -> bool = sen.is_available(reading)
+pub fn round1(v: f64) -> f64 = sen.round1(v)
+pub fn round2(v: f64) -> f64 = sen.round2(v)
+pub fn clamp_pct(v: f64) -> f64 = sen.clamp_pct(v)
+
+pub fn log_info(component: str, msg: str, fields) {
+    log.info(component, msg, fields)
+}
+
+pub fn log_warn(component: str, msg: str, fields) {
+    log.warn(component, msg, fields)
+}
+
+pub fn log_error(component: str, msg: str, fields) {
+    log.error(component, msg, fields)
+}
+
+pub fn new_win32_bridge(exe_path: str, port: i64) = bridge.new_bridge(exe_path, port)

@@ -1,0 +1,129 @@
+// GhostMonitor — Stage 5 Floating Overlay Controller
+// Manages visibility, click-through, opacity, and metric selection for the native
+// Win32 always-on-top translucent HUD (native/ghost_desktop_shell.exe).
+
+fn clamp_opacity(v: i64) -> i64 {
+    if v < 90 { return 90 }
+    if v > 255 { return 255 }
+    v
+}
+
+pub type OverlayController {
+    visible: bool
+    click_through: bool
+    opacity: i64
+    show_cpu: bool
+    show_gpu: bool
+    show_ram: bool
+    show_fps: bool
+}
+
+pub fn new_overlay(cfg: Map) -> OverlayController {
+    vis := if cfg.has("overlay_enabled") { cfg["overlay_enabled"] } else { false }
+    ct := if cfg.has("overlay_click_through") { cfg["overlay_click_through"] } else { false }
+    op := if cfg.has("overlay_opacity") { clamp_opacity(int(cfg["overlay_opacity"])) } else { 215 }
+    s_cpu := if cfg.has("overlay_show_cpu") { cfg["overlay_show_cpu"] } else { true }
+    s_gpu := if cfg.has("overlay_show_gpu") { cfg["overlay_show_gpu"] } else { true }
+    s_ram := if cfg.has("overlay_show_ram") { cfg["overlay_show_ram"] } else { true }
+    s_fps := if cfg.has("overlay_show_fps") { cfg["overlay_show_fps"] } else { true }
+    OverlayController(vis, ct, op, s_cpu, s_gpu, s_ram, s_fps)
+}
+
+fn is_avail(reading) -> bool {
+    reading != nil and reading.has("status") and reading["status"] == "available" and reading["value"] != nil
+}
+
+on OverlayController {
+    pub fn apply_patch(mut self, patch: Map) {
+        if patch.has("toggle_visible") and patch["toggle_visible"] == true {
+            self.visible = not self.visible
+        } elif patch.has("visible") and patch["visible"] != nil {
+            self.visible = patch["visible"]
+        }
+
+        if patch.has("toggle_click_through") and patch["toggle_click_through"] == true {
+            self.click_through = not self.click_through
+        } elif patch.has("click_through") and patch["click_through"] != nil {
+            self.click_through = patch["click_through"]
+        }
+
+        if patch.has("opacity") and patch["opacity"] != nil {
+            self.opacity = clamp_opacity(int(patch["opacity"]))
+        }
+        if patch.has("show_cpu") and patch["show_cpu"] != nil { self.show_cpu = patch["show_cpu"] }
+        if patch.has("show_gpu") and patch["show_gpu"] != nil { self.show_gpu = patch["show_gpu"] }
+        if patch.has("show_ram") and patch["show_ram"] != nil { self.show_ram = patch["show_ram"] }
+        if patch.has("show_fps") and patch["show_fps"] != nil { self.show_fps = patch["show_fps"] }
+    }
+
+    pub fn config_state(self) -> Map {
+        #{
+            "implemented": true,
+            "visible": self.visible,
+            "click_through": self.click_through,
+            "opacity": self.opacity,
+            "show_cpu": self.show_cpu,
+            "show_gpu": self.show_gpu,
+            "show_ram": self.show_ram,
+            "show_fps": self.show_fps,
+            "hotkey_toggle": "Ctrl+Shift+O",
+            "hotkey_click_through": "Ctrl+Shift+C"
+        }
+    }
+
+    // Builds the minimal ~180-byte HUD payload consumed by native/ghost_desktop_shell.exe
+    pub fn render_payload(self, snapshot: Map, gaming_active: bool) -> Map {
+        mut cpu_text := ""
+        mut gpu_text := ""
+        mut ram_text := ""
+        mut fps_text := ""
+
+        if self.show_cpu and snapshot.has("cpu") and snapshot["cpu"] != nil {
+            cpu := snapshot["cpu"]
+            u := cpu["usage_pct"]
+            f := cpu["frequency_mhz"]
+            u_str := if is_avail(u) { "$(u["value"])%" } else { "N/A" }
+            f_str := if is_avail(f) { " $(int(f["value"]))MHz" } else { "" }
+            cpu_text = "CPU  $u_str$f_str"
+        }
+
+        if self.show_gpu and snapshot.has("gpu") and snapshot["gpu"] != nil {
+            gpu := snapshot["gpu"]
+            u := gpu["utilization_pct"]
+            t := gpu["temperature_c"]
+            u_str := if is_avail(u) { "$(u["value"])%" } else { "N/A" }
+            t_str := if is_avail(t) { "  $(int(t["value"]))C" } else { "" }
+            gpu_text = "GPU  $u_str$t_str"
+        }
+
+        if self.show_ram and snapshot.has("memory") and snapshot["memory"] != nil {
+            mem := snapshot["memory"]
+            u := mem["usage_pct"]
+            u_str := if is_avail(u) { "$(u["value"])%" } else { "N/A" }
+            used := mem["used_gib"]
+            tot := mem["total_gib"]
+            ram_text = "RAM  $u_str ($used/$tot G)"
+        }
+
+        if self.show_fps and snapshot.has("fps") and snapshot["fps"] != nil {
+            fps := snapshot["fps"]
+            c := fps["current_fps"]
+            fps_text = if is_avail(c) { "FPS  $(c["value"])" } else { "FPS  N/A" }
+        }
+
+        #{
+            "visible": self.visible,
+            "click_through": self.click_through,
+            "opacity": self.opacity,
+            "gaming_mode": gaming_active,
+            "show_cpu": self.show_cpu,
+            "show_gpu": self.show_gpu,
+            "show_ram": self.show_ram,
+            "show_fps": self.show_fps,
+            "cpu_text": cpu_text,
+            "gpu_text": gpu_text,
+            "ram_text": ram_text,
+            "fps_text": fps_text
+        }
+    }
+}

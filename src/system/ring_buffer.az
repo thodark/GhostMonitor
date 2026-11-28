@@ -1,0 +1,58 @@
+// GhostMonitor — O(1) Bounded Circular RingBuffer
+// Guarantees fixed memory footprint with zero unbounded history growth.
+
+pub type RingBuffer {
+    cap: i64
+    head: i64
+    count: i64
+    data: any
+}
+
+pub fn new_ring(capacity: i64) -> RingBuffer {
+    safe_cap := if capacity < 1 { 1 } else { capacity }
+    RingBuffer(safe_cap, 0, 0, [])
+}
+
+on RingBuffer {
+    pub fn push(mut self, item) {
+        if self.data.len < self.cap {
+            self.data.push(item)
+            self.count += 1
+        } else {
+            self.data[self.head] = item
+            self.head = (self.head + 1) % self.cap
+        }
+    }
+
+    pub fn len(self) -> i64 = self.count
+
+    pub fn capacity(self) -> i64 = self.cap
+
+    pub fn is_empty(self) -> bool = self.count == 0
+
+    pub fn latest(self) {
+        if self.count == 0 {
+            return nil
+        }
+        if self.data.len < self.cap {
+            return self.data[self.count - 1]
+        }
+        idx := (self.head + self.cap - 1) % self.cap
+        self.data[idx]
+    }
+
+    pub fn clear(mut self) {
+        self.head = 0
+        self.count = 0
+        self.data = []
+    }
+
+    pub fn to_list(self) {
+        mut out := []
+        for i in 0..self.count {
+            idx := (self.head + i) % self.cap
+            out.push(self.data[idx])
+        }
+        out
+    }
+}

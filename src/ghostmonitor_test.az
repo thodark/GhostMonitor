@@ -1,0 +1,183 @@
+// GhostMonitor — Comprehensive Astez Unit Test Suite (Stages 1–6)
+// Run with: vyloz test
+
+import system as sys
+import cpu as cpu_mod
+import gpu as gpu_mod
+import memory as mem_mod
+import storage as sto_mod
+import network as net_mod
+import fps as fps_mod
+import gaming as gaming_mod
+import overlay as overlay_mod
+import settings as cfg_mod
+
+fn test_ring_buffer_bounded_wraparound() {
+    mut rb := sys.new_ring(3)
+    assert(rb.is_empty(), "new ring buffer must be empty")
+    rb.push(10)
+    rb.push(20)
+    rb.push(30)
+    rb.push(40)
+    rb.push(50)
+    assert(rb.len() == 3, "len must stay bounded at capacity 3")
+    assert(rb.latest() == 50, "latest should be 50")
+    items := rb.to_list()
+    assert(items[0] == 30 and items[1] == 40 and items[2] == 50, "wraparound order [30, 40, 50]")
+}
+
+fn test_sensor_zero_vs_unavailable() {
+    zero_val := sys.available(0.0)
+    missing := sys.unavailable("No hardware sensor")
+    assert(sys.is_available(zero_val) and zero_val["value"] == 0.0, "0.0 must be available")
+    assert(not sys.is_available(missing) and missing["value"] == nil, "unavailable must be nil")
+}
+
+fn test_cpu_delta_calculation_and_warmup() {
+    mut mon := cpu_mod.new_cpu_monitor()
+    raw1 := #{
+        "brand": "Test CPU", "physical_cores": 2, "logical_threads": 2,
+        "effective_mhz": 3200.0, "base_mhz": 2400.0,
+        "temperature_c": nil, "temperature_reason": "Not exposed",
+        "core_mhz": [3200, 3200],
+        "core_ticks": [
+            #{"idle": 1000, "kernel": 2000, "user": 500},
+            #{"idle": 1000, "kernel": 2000, "user": 500}
+        ]
+    }
+    out1 := mon.process(raw1)
+    assert(not sys.is_available(out1["usage_pct"]), "first sample must report unavailable")
+
+    raw2 := #{
+        "brand": "Test CPU", "physical_cores": 2, "logical_threads": 2,
+        "effective_mhz": 3600.0, "base_mhz": 2400.0,
+        "temperature_c": 61.4, "temperature_reason": nil,
+        "core_mhz": [3600, 3600],
+        "core_ticks": [
+            #{"idle": 1500, "kernel": 2700, "user": 800},
+            #{"idle": 1000, "kernel": 2500, "user": 1000}
+        ]
+    }
+    out2 := mon.process(raw2)
+    assert(out2["usage_pct"]["value"] == 75.0, "overall CPU should be 75.0%")
+    assert(out2["per_core_pct"][0] == 50.0 and out2["per_core_pct"][1] == 100.0, "per-core match")
+    assert(out2["temperature_c"]["value"] == 61.4, "valid CPU temp must be available")
+}
+
+fn test_gpu_nvml_and_extensible_vendors() {
+    mib := 1048576
+    raw := [
+        #{
+            "index": 0, "name": "NVIDIA GeForce MX110", "vendor": "NVIDIA", "provider": "NVML",
+            "utilization_pct": 42, "vram_used_bytes": 512 * mib, "vram_total_bytes": 2048 * mib,
+            "temperature_c": 58, "clock_mhz": 993, "power_watts": nil
+        },
+        #{
+            "index": 100, "name": "Intel UHD Graphics 620", "vendor": "Intel", "provider": "DXGI",
+            "utilization_pct": nil, "vram_used_bytes": nil, "vram_total_bytes": 128 * mib,
+            "temperature_c": nil, "clock_mhz": nil, "power_watts": nil
+        }
+    ]
+    res := gpu_mod.process_gpus(raw)
+    assert(res["available"], "GPU must be available")
+    assert(res["gpus"].len == 2, "must list both NVIDIA and Intel GPUs")
+    assert(res["utilization_pct"]["value"] == 42.0, "primary GPU util 42%")
+    assert(res["vram_used_mib"]["value"] == 512.0 and res["vram_total_mib"]["value"] == 2048.0, "VRAM MiB exact")
+    assert(res["vram_pct"]["value"] == 25.0, "VRAM pct 25%")
+    assert(res["temperature_c"]["value"] == 58.0, "GPU temp 58C")
+    assert(not sys.is_available(res["power_watts"]), "unsupported MX110 power must be unavailable, not 0W")
+}
+
+fn test_memory_processing_accuracy() {
+    gib := 1073741824
+    res := mem_mod.process_memory(#{
+        "ok": true, "total_bytes": 16 * gib, "avail_bytes": 4 * gib,
+        "commit_total_bytes": 24 * gib, "commit_avail_bytes": 10 * gib
+    })
+    assert(res["used_gib"] == 12.0 and res["usage_pct"]["value"] == 75.0, "RAM 12/16 GiB = 75%")
+}
+
+fn test_storage_io_delta_and_unavailable_io() {
+    mut mon := sto_mod.new_storage_monitor()
+    gib := 1073741824
+    d1 := [#{
+        "letter": "C:", "mount": "C:\\", "label": "Sys", "fs": "NTFS", "kind": "SSD",
+        "removable": false, "total_bytes": 100 * gib, "free_bytes": 25 * gib,
+        "io_supported": true, "bytes_read": 1000000, "bytes_written": 500000
+    }]
+    r1 := mon.process(d1, 1000)
+    assert(not sys.is_available(r1["total_read_bps"]), "first sample waits for delta")
+
+    d2 := [#{
+        "letter": "C:", "mount": "C:\\", "label": "Sys", "fs": "NTFS", "kind": "SSD",
+        "removable": false, "total_bytes": 100 * gib, "free_bytes": 25 * gib,
+        "io_supported": true, "bytes_read": 3000000, "bytes_written": 1000000
+    }]
+    r2 := mon.process(d2, 2000)
+    assert(r2["disks"][0]["read_bps"]["value"] == 2000000.0, "read 2 MB/s")
+    assert(r2["disks"][0]["write_bps"]["value"] == 500000.0, "write 0.5 MB/s")
+}
+
+fn test_network_delta_and_interface_switch() {
+    mut mon := net_mod.new_network_monitor("")
+    n1 := [
+        #{"id": "10", "name": "Wi-Fi", "description": "Intel Wi-Fi", "status": "up", "link_mbps": 866, "rx_bytes": 100000, "tx_bytes": 50000},
+        #{"id": "12", "name": "Ethernet", "description": "Realtek", "status": "down", "link_mbps": 0, "rx_bytes": 0, "tx_bytes": 0}
+    ]
+    r1 := mon.process(n1, 1000)
+    assert(r1["selected_id"] == "10", "auto-select active up interface")
+    assert(not sys.is_available(r1["download_bps"]), "first network sample waits for delta")
+
+    n2 := [
+        #{"id": "10", "name": "Wi-Fi", "description": "Intel Wi-Fi", "status": "up", "link_mbps": 866, "rx_bytes": 600000, "tx_bytes": 150000},
+        #{"id": "12", "name": "Ethernet", "description": "Realtek", "status": "down", "link_mbps": 0, "rx_bytes": 0, "tx_bytes": 0}
+    ]
+    r2 := mon.process(n2, 2000)
+    assert(r2["download_bps"]["value"] == 500000.0, "download 500 KB/s")
+    assert(r2["upload_bps"]["value"] == 100000.0, "upload 100 KB/s")
+
+    mon.select_interface("12")
+    r3 := mon.process(n2, 3000)
+    assert(r3["selected_id"] == "12" and r3["download_bps"]["value"] == 0.0, "switched to interface 12")
+}
+
+fn test_gaming_mode_and_overlay_hud() {
+    mut gm := gaming_mod.new_gaming_mode(false, true)
+    assert(not gm.should_use_lite_sample(3), "normal mode always collects full samples")
+    gm.toggle()
+    assert(gm.active, "gaming mode toggled on")
+    assert(gm.should_use_lite_sample(3), "gaming mode uses lite sample between stride ticks")
+    assert(not gm.should_use_lite_sample(5), "gaming mode refreshes secondary metrics on stride 5")
+
+    mut ovl := overlay_mod.new_overlay(cfg_mod.default_settings())
+    ovl.apply_patch(#{"toggle_visible": true, "toggle_click_through": true, "opacity": 200})
+    assert(ovl.visible and ovl.click_through and ovl.opacity == 200, "overlay state updated")
+
+    fake_snap := #{
+        "cpu": #{"usage_pct": sys.available(25.0), "frequency_mhz": sys.available(2800.0)},
+        "gpu": #{"utilization_pct": sys.available(40.0), "temperature_c": sys.available(55.0)},
+        "memory": #{"usage_pct": sys.available(60.0), "used_gib": 7.2, "total_gib": 12.0},
+        "fps": #{"current_fps": sys.unavailable("No capture")}
+    }
+    hud := ovl.render_payload(fake_snap, true)
+    assert(hud["gaming_mode"] == true, "hud reflects gaming mode")
+    assert(hud["cpu_text"].contains("25") and hud["gpu_text"].contains("40"), "hud formats CPU & GPU")
+    assert(hud["fps_text"] == "FPS  N/A", "hud shows honest FPS N/A")
+}
+
+fn test_fps_tracker_honest_unavailable_and_1pct_low() {
+    mut tracker := fps_mod.new_fps_tracker(120)
+    assert(not sys.is_available(tracker.snapshot()["current_fps"]), "detached FPS must be unavailable")
+    tracker.attach_provider("UnitTest-PresentMon")
+    for i in 0..99 { tracker.push_frame_time_ms(10.0) }
+    tracker.push_frame_time_ms(40.0)
+    snap := tracker.snapshot()
+    assert(snap["average_fps"]["value"] == 97.1 and snap["low_1_percent_fps"]["value"] == 25.0, "1% low exact")
+}
+
+fn test_settings_clamping_and_persistence() {
+    clamped := cfg_mod.sanitize_settings(#{
+        "poll_interval_ms": 50, "history_capacity": 9999, "overlay_opacity": 10, "theme": "bad"
+    }, cfg_mod.default_settings())
+    assert(clamped["poll_interval_ms"] == 250 and clamped["history_capacity"] == 300 and clamped["overlay_opacity"] == 90, "clamping exact")
+}

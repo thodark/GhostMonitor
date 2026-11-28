@@ -1,0 +1,75 @@
+// GhostMonitor — Real Windows Memory (RAM) Telemetry Processor
+// Processes GlobalMemoryStatusEx data into exact byte, GiB, and percentage metrics.
+
+fn round1(v: f64) -> f64 = math.floor(v * 10.0 + 0.5) / 10.0
+fn round2(v: f64) -> f64 = math.floor(v * 100.0 + 0.5) / 100.0
+
+fn clamp_pct(v: f64) -> f64 {
+    if v < 0.0 { return 0.0 }
+    if v > 100.0 { return 100.0 }
+    v
+}
+
+fn bytes_to_gib(bytes: f64) -> f64 {
+    round2(bytes / 1073741824.0)
+}
+
+fn sensor_ok(val) {
+    #{"status": "available", "value": val, "reason": nil}
+}
+
+fn sensor_unavailable(reason: str) {
+    #{"status": "unavailable", "value": nil, "reason": reason}
+}
+
+pub fn process_memory(raw_mem) {
+    ok := if raw_mem.has("ok") { raw_mem["ok"] } else { false }
+    if not ok {
+        return #{
+            "available": false,
+            "usage_pct": sensor_unavailable("GlobalMemoryStatusEx failed"),
+            "total_bytes": 0,
+            "used_bytes": 0,
+            "available_bytes": 0,
+            "total_gib": 0.0,
+            "used_gib": 0.0,
+            "available_gib": 0.0,
+            "commit_total_gib": 0.0,
+            "commit_used_gib": 0.0
+        }
+    }
+
+    total_b := float(raw_mem["total_bytes"])
+    avail_b := float(raw_mem["avail_bytes"])
+    used_b := if total_b > avail_b { total_b - avail_b } else { 0.0 }
+    pct := if total_b > 0.0 {
+        round1(clamp_pct((used_b / total_b) * 100.0))
+    } else {
+        0.0
+    }
+
+    commit_total_b := if raw_mem.has("commit_total_bytes") and raw_mem["commit_total_bytes"] != nil {
+        float(raw_mem["commit_total_bytes"])
+    } else {
+        0.0
+    }
+    commit_avail_b := if raw_mem.has("commit_avail_bytes") and raw_mem["commit_avail_bytes"] != nil {
+        float(raw_mem["commit_avail_bytes"])
+    } else {
+        0.0
+    }
+    commit_used_b := if commit_total_b > commit_avail_b { commit_total_b - commit_avail_b } else { 0.0 }
+
+    #{
+        "available": true,
+        "usage_pct": sensor_ok(pct),
+        "total_bytes": int(total_b),
+        "used_bytes": int(used_b),
+        "available_bytes": int(avail_b),
+        "total_gib": bytes_to_gib(total_b),
+        "used_gib": bytes_to_gib(used_b),
+        "available_gib": bytes_to_gib(avail_b),
+        "commit_total_gib": bytes_to_gib(commit_total_b),
+        "commit_used_gib": bytes_to_gib(commit_used_b)
+    }
+}

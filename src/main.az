@@ -1,0 +1,515 @@
+// GhostMonitor — Complete Astez Core (Stages 1–7)
+// Features:
+//   - Real CPU (per-core + Turbo MHz + ACPI thermal), RAM, Storage (SSD/HDD + R/W B/s),
+//     GPU (NVIDIA NVML + DXGI AMD/Intel), Network (GetIfTable2 + Interface selector)
+//   - Bounded O(1) RingBuffers for CPU, GPU, RAM, Disk I/O, and Network history
+//   - Gaming Mode (lite sampling cadence, zero process tampering, optional auto-overlay)
+//   - Native Win32 Floating Translucent Overlay + Global Hotkeys + System Tray + Startup
+
+import system as sys
+import cpu as cpu_mod
+import memory as mem_mod
+import storage as sto_mod
+import gpu as gpu_mod
+import network as net_mod
+import fps as fps_mod
+import gaming as gaming_mod
+import overlay as overlay_mod
+import tray as tray_mod
+import settings as cfg_mod
+import server as srv_mod
+
+fn has_flag(args, flag: str) -> bool {
+    for i in 0..args.len {
+        if args[i] == flag { return true }
+    }
+    false
+}
+
+fn get_arg_int(args, flag: str, fallback: i64) -> i64 {
+    for i in 0..args.len {
+        if args[i] == flag and (i + 1) < args.len {
+            return parse_int(args[i + 1]) ?? fallback
+        }
+    }
+    fallback
+}
+
+fn find_edge_path() {
+    candidates := [
+        "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
+        "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe"
+    ]
+    for i in 0..candidates.len {
+        if fs.exists(candidates[i]) { return candidates[i] }
+    }
+    nil
+}
+
+fn launch_desktop_window(url: str) {
+    edge := find_edge_path()
+    if edge == nil {
+        sys.log_warn("window", "Microsoft Edge not found; open URL manually", #{"url": url})
+        return
+    }
+    edge_exe := str(edge)
+    app_arg := "--app=$url"
+    spawn(() -> os.exec(edge_exe, [app_arg, "--window-size=1200,780", "--disable-extensions"]))
+}
+
+fn run_once_diagnostics(sensor_exe: str, sensor_port: i64) {
+    mut bridge := sys.new_win32_bridge(sensor_exe, sensor_port)
+    match bridge.start() {
+        Ok(serving) => sys.log_info("diagnostics", "Win32 sensor initialized", #{"loopback_mode": serving})
+        Err(e) => {
+            sys.log_error("diagnostics", "Failed to initialize Win32 sensor", #{"error": e})
+            return
+        }
+    }
+
+    mut cpu_mon := cpu_mod.new_cpu_monitor()
+    mut sto_mon := sto_mod.new_storage_monitor()
+    mut net_mon := net_mod.new_network_monitor("")
+    fps_tracker := fps_mod.new_fps_tracker(60)
+
+    match bridge.fetch_raw_sample(false) {
+        Ok(raw1) => {
+            ts1 := int(raw1["timestamp_ms"])
+            cpu_mon.process(raw1["cpu"])
+            sto_mon.process(raw1["disks"], ts1)
+            net_mon.process(raw1["network"], ts1)
+        }
+        Err(e) => {
+            sys.log_error("diagnostics", "Baseline sample failed", #{"error": e})
+            bridge.stop()
+            return
+        }
+    }
+
+    time.sleep(300)
+
+    t0 := time.ms()
+    s2 := bridge.fetch_raw_sample(false)
+    elapsed_ms := time.ms() - t0
+    bridge.stop()
+
+    match s2 {
+        Ok(raw2) => {
+            ts2 := int(raw2["timestamp_ms"])
+            report := #{
+                "app": "GhostMonitor",
+                "version": "1.0.0",
+                "stage": "Complete (Stages 1-7)",
+                "sample_latency_ms": elapsed_ms,
+                "cpu": cpu_mon.process(raw2["cpu"]),
+                "gpu": gpu_mod.process_gpus(raw2["gpus"]),
+                "memory": mem_mod.process_memory(raw2["memory"]),
+                "storage": sto_mon.process(raw2["disks"], ts2),
+                "network": net_mon.process(raw2["network"], ts2),
+                "fps": fps_tracker.snapshot()
+            }
+            print(json.stringify(report))
+        }
+        Err(e) => sys.log_error("diagnostics", "Delta sample failed", #{"error": e})
+    }
+}
+
+fn effective_interval_for(cfg: Map, ui_visible: bool, overlay_visible: bool, gaming_active: bool) -> i64 {
+    if gaming_active {
+        return int(cfg["poll_interval_ms"])
+    }
+    if (not ui_visible) and (not overlay_visible) and cfg["reduce_when_minimized"] {
+        return int(cfg["minimized_interval_ms"])
+    }
+    int(cfg["poll_interval_ms"])
+}
+
+fn run_actor_loop(
+    actor_ch,
+    initial_cfg: Map,
+    bridge_in,
+    sensor_mode: str,
+    tray_active: bool,
+    config_dir: str,
+    config_path: str,
+    project_dir: str
+) -> i64 {
+    mut bridge := bridge_in
+    mut cfg := initial_cfg
+    mut hist_cap := int(cfg["history_capacity"])
+
+    mut cpu_mon := cpu_mod.new_cpu_monitor()
+    mut sto_mon := sto_mod.new_storage_monitor()
+    init_net_id := str(cfg["selected_network_id"])
+    mut net_mon := net_mod.new_network_monitor(init_net_id)
+    mut gaming := gaming_mod.new_gaming_mode(cfg["gaming_mode"], cfg["gaming_auto_overlay"])
+    mut ovl := overlay_mod.new_overlay(cfg)
+    fps_tracker := fps_mod.new_fps_tracker(60)
+
+    mut startup_enabled := tray_mod.is_startup_enabled()
+    cfg["launch_on_startup"] = startup_enabled
+
+    mut ts_ring := sys.new_ring(hist_cap)
+    mut cpu_ring := sys.new_ring(hist_cap)
+    mut gpu_ring := sys.new_ring(hist_cap)
+    mut ram_ring := sys.new_ring(hist_cap)
+    mut disk_read_ring := sys.new_ring(hist_cap)
+    mut disk_write_ring := sys.new_ring(hist_cap)
+    mut net_down_ring := sys.new_ring(hist_cap)
+    mut net_up_ring := sys.new_ring(hist_cap)
+
+    mut ui_visible := true
+    mut tick_count := 0
+    mut last_sample_duration_ms := 0
+    mut last_error: any := nil
+    boot_ms := time.ms()
+
+    mut last_sto_data: any := nil
+    mut last_net_data: any := nil
+
+    mut latest_snapshot := #{
+        "app": "GhostMonitor",
+        "version": "1.0.0",
+        "stage": "Complete",
+        "status": "initializing",
+        "timestamp_ms": time.ms(),
+        "uptime_ms": 0,
+        "cpu": nil,
+        "gpu": nil,
+        "memory": nil,
+        "storage": nil,
+        "network": nil,
+        "fps": fps_tracker.snapshot(),
+        "gaming": gaming.status(),
+        "overlay": ovl.config_state(),
+        "tray": tray_mod.status(tray_active, cfg["tray_mode"], startup_enabled)
+    }
+
+    while true {
+        msg := actor_ch.recv()
+        cmd := msg["cmd"]
+        reply := msg["reply"]
+
+        if cmd == "tick" {
+            lite := gaming.should_use_lite_sample(tick_count)
+            t0 := time.ms()
+            sample_res := bridge.fetch_raw_sample(lite)
+            elapsed := time.ms() - t0
+            last_sample_duration_ms = elapsed
+
+            match sample_res {
+                Ok(raw) => {
+                    ts_ms := int(raw["timestamp_ms"])
+                    uptime_ms := int(raw["uptime_ms"])
+                    cpu_data := cpu_mon.process(raw["cpu"])
+                    gpu_data := gpu_mod.process_gpus(raw["gpus"])
+                    mem_data := mem_mod.process_memory(raw["memory"])
+
+                    if raw.has("disks") and raw["disks"] != nil {
+                        last_sto_data = sto_mon.process(raw["disks"], ts_ms)
+                    }
+                    if raw.has("network") and raw["network"] != nil {
+                        last_net_data = net_mon.process(raw["network"], ts_ms)
+                    }
+
+                    tick_count += 1
+                    last_error = nil
+
+                    cpu_usage := cpu_data["usage_pct"]
+                    ram_usage := mem_data["usage_pct"]
+                    if sys.is_available(cpu_usage) and sys.is_available(ram_usage) {
+                        ts_ring.push(ts_ms)
+                        cpu_ring.push(cpu_usage["value"])
+                        ram_ring.push(ram_usage["value"])
+
+                        g_util := gpu_data["utilization_pct"]
+                        gpu_ring.push(if sys.is_available(g_util) { g_util["value"] } else { nil })
+
+                        if last_sto_data != nil {
+                            r_bps := last_sto_data["total_read_bps"]
+                            w_bps := last_sto_data["total_write_bps"]
+                            disk_read_ring.push(if sys.is_available(r_bps) { r_bps["value"] } else { nil })
+                            disk_write_ring.push(if sys.is_available(w_bps) { w_bps["value"] } else { nil })
+                        } else {
+                            disk_read_ring.push(nil)
+                            disk_write_ring.push(nil)
+                        }
+
+                        if last_net_data != nil {
+                            d_bps := last_net_data["download_bps"]
+                            u_bps := last_net_data["upload_bps"]
+                            net_down_ring.push(if sys.is_available(d_bps) { d_bps["value"] } else { nil })
+                            net_up_ring.push(if sys.is_available(u_bps) { u_bps["value"] } else { nil })
+                        } else {
+                            net_down_ring.push(nil)
+                            net_up_ring.push(nil)
+                        }
+                    }
+
+                    eff_ms := effective_interval_for(cfg, ui_visible, ovl.visible, gaming.active)
+                    latest_snapshot = #{
+                        "app": "GhostMonitor",
+                        "version": "1.0.0",
+                        "stage": "Complete",
+                        "status": "ok",
+                        "timestamp_ms": ts_ms,
+                        "uptime_ms": uptime_ms,
+                        "sample_duration_ms": elapsed,
+                        "sample_lite": lite,
+                        "effective_interval_ms": eff_ms,
+                        "ui_visible": ui_visible,
+                        "cpu": cpu_data,
+                        "gpu": gpu_data,
+                        "memory": mem_data,
+                        "storage": last_sto_data,
+                        "network": last_net_data,
+                        "fps": fps_tracker.snapshot(),
+                        "gaming": gaming.status(),
+                        "overlay": ovl.config_state(),
+                        "tray": tray_mod.status(tray_active, cfg["tray_mode"], startup_enabled)
+                    }
+                }
+                Err(e) => {
+                    last_error = e
+                    sys.log_warn("worker", "Hardware sample error", #{"error": e})
+                }
+            }
+
+            if tick_count > 0 and (tick_count % 30) == 0 {
+                gc()
+            }
+
+            reply.send(effective_interval_for(cfg, ui_visible, ovl.visible, gaming.active))
+        } elif cmd == "get_snapshot" {
+            reply.send(json.stringify(latest_snapshot))
+        } elif cmd == "get_history" {
+            hist := #{
+                "capacity": hist_cap,
+                "count": ts_ring.len(),
+                "timestamps": ts_ring.to_list(),
+                "cpu_pct": cpu_ring.to_list(),
+                "gpu_pct": gpu_ring.to_list(),
+                "ram_pct": ram_ring.to_list(),
+                "disk_read_bps": disk_read_ring.to_list(),
+                "disk_write_bps": disk_write_ring.to_list(),
+                "net_down_bps": net_down_ring.to_list(),
+                "net_up_bps": net_up_ring.to_list()
+            }
+            reply.send(json.stringify(hist))
+        } elif cmd == "select_network" {
+            new_id := str(msg["payload"])
+            net_mon.select_interface(new_id)
+            cfg["selected_network_id"] = new_id
+            net_down_ring.clear()
+            net_up_ring.clear()
+            cfg_mod.save_settings(config_dir, config_path, cfg)
+            sys.log_info("network", "Selected network interface", #{"id": new_id})
+            reply.send(json.stringify(#{"ok": true, "selected_id": new_id}))
+        } elif cmd == "update_gaming" {
+            patch := msg["payload"]
+            if patch.has("toggle") and patch["toggle"] == true {
+                gaming.toggle()
+            } elif patch.has("active") and patch["active"] != nil {
+                gaming.set_active(patch["active"])
+            }
+            cfg["gaming_mode"] = gaming.active
+            if gaming.active and gaming.auto_show_overlay {
+                ovl.visible = true
+                cfg["overlay_enabled"] = true
+            }
+            latest_snapshot["gaming"] = gaming.status()
+            latest_snapshot["overlay"] = ovl.config_state()
+            cfg_mod.save_settings(config_dir, config_path, cfg)
+            sys.log_info("gaming", "Gaming Mode updated", #{"active": gaming.active, "overlay": ovl.visible})
+            reply.send(json.stringify(#{"gaming": gaming.status(), "overlay": ovl.config_state()}))
+        } elif cmd == "get_overlay" {
+            reply.send(json.stringify(ovl.render_payload(latest_snapshot, gaming.active)))
+        } elif cmd == "update_overlay" {
+            patch := msg["payload"]
+            ovl.apply_patch(patch)
+            cfg["overlay_enabled"] = ovl.visible
+            cfg["overlay_click_through"] = ovl.click_through
+            cfg["overlay_opacity"] = ovl.opacity
+            cfg["overlay_show_cpu"] = ovl.show_cpu
+            cfg["overlay_show_gpu"] = ovl.show_gpu
+            cfg["overlay_show_ram"] = ovl.show_ram
+            cfg["overlay_show_fps"] = ovl.show_fps
+            latest_snapshot["overlay"] = ovl.config_state()
+            cfg_mod.save_settings(config_dir, config_path, cfg)
+            sys.log_info("overlay", "Overlay configuration updated", #{"visible": ovl.visible, "click_through": ovl.click_through})
+            reply.send(json.stringify(ovl.render_payload(latest_snapshot, gaming.active)))
+        } elif cmd == "set_startup" {
+            want := msg["payload"]
+            res := tray_mod.set_startup_enabled(want, project_dir)
+            match res {
+                Ok(actual) => {
+                    startup_enabled = actual
+                    cfg["launch_on_startup"] = actual
+                    latest_snapshot["tray"] = tray_mod.status(tray_active, cfg["tray_mode"], startup_enabled)
+                    cfg_mod.save_settings(config_dir, config_path, cfg)
+                    sys.log_info("startup", "Windows startup updated", #{"enabled": actual})
+                    reply.send(json.stringify(#{"ok": true, "enabled": actual}))
+                }
+                Err(e) => {
+                    sys.log_error("startup", "Failed to update Windows startup", #{"error": e})
+                    reply.send(json.stringify(#{"ok": false, "error": e, "enabled": startup_enabled}))
+                }
+            }
+        } elif cmd == "get_settings" {
+            reply.send(json.stringify(cfg))
+        } elif cmd == "update_settings" {
+            incoming := msg["payload"]
+            new_cfg := cfg_mod.sanitize_settings(incoming, cfg)
+            new_cap := int(new_cfg["history_capacity"])
+            if new_cap != hist_cap {
+                hist_cap = new_cap
+                ts_ring = sys.new_ring(hist_cap)
+                cpu_ring = sys.new_ring(hist_cap)
+                gpu_ring = sys.new_ring(hist_cap)
+                ram_ring = sys.new_ring(hist_cap)
+                disk_read_ring = sys.new_ring(hist_cap)
+                disk_write_ring = sys.new_ring(hist_cap)
+                net_down_ring = sys.new_ring(hist_cap)
+                net_up_ring = sys.new_ring(hist_cap)
+            }
+            gaming.active = new_cfg["gaming_mode"]
+            gaming.auto_show_overlay = new_cfg["gaming_auto_overlay"]
+            ovl = overlay_mod.new_overlay(new_cfg)
+            cfg = new_cfg
+            latest_snapshot["gaming"] = gaming.status()
+            latest_snapshot["overlay"] = ovl.config_state()
+            latest_snapshot["tray"] = tray_mod.status(tray_active, cfg["tray_mode"], startup_enabled)
+            match cfg_mod.save_settings(config_dir, config_path, cfg) {
+                Ok(_) => sys.log_info("settings", "Configuration saved", #{"poll_interval_ms": cfg["poll_interval_ms"]})
+                Err(e) => sys.log_error("settings", "Failed to persist configuration", #{"error": e})
+            }
+            reply.send(json.stringify(cfg))
+        } elif cmd == "set_visibility" {
+            new_vis := msg["payload"]
+            if new_vis != ui_visible {
+                ui_visible = new_vis
+                sys.log_info("power", "UI visibility changed", #{
+                    "visible": ui_visible,
+                    "throttled": (not ui_visible) and (not ovl.visible) and cfg["reduce_when_minimized"]
+                })
+            }
+            reply.send(json.stringify(#{"ok": true, "visible": ui_visible}))
+        } elif cmd == "get_health" {
+            (live_objs, reclaimed_objs) := heap_stats()
+            eff_ms := effective_interval_for(cfg, ui_visible, ovl.visible, gaming.active)
+            health := #{
+                "ok": true,
+                "version": "1.0.0",
+                "worker_uptime_ms": time.ms() - boot_ms,
+                "tick_count": tick_count,
+                "last_sample_duration_ms": last_sample_duration_ms,
+                "effective_interval_ms": eff_ms,
+                "ui_visible": ui_visible,
+                "gaming_mode": gaming.active,
+                "overlay_visible": ovl.visible,
+                "tray_active": tray_active,
+                "sensor_mode": sensor_mode,
+                "last_error": last_error,
+                "vm_heap_live": live_objs,
+                "vm_heap_reclaimed": reclaimed_objs
+            }
+            reply.send(json.stringify(health))
+        } elif cmd == "shutdown" {
+            sys.log_info("shutdown", "Graceful shutdown requested", #{"ticks": tick_count})
+            bridge.stop()
+            reply.send(json.stringify(#{"ok": true, "shutdown": true}))
+            break
+        }
+    }
+    0
+}
+
+fn run_ticker_loop(actor_ch) -> i64 {
+    r0 := chan()
+    actor_ch.send(#{"cmd": "tick", "payload": nil, "reply": r0})
+    r0.recv()
+    time.sleep(250)
+
+    while true {
+        r := chan()
+        actor_ch.send(#{"cmd": "tick", "payload": nil, "reply": r})
+        sleep_ms := int(r.recv())
+        mut remaining := sleep_ms
+        while remaining > 0 {
+            step := if remaining > 250 { 250 } else { remaining }
+            time.sleep(step)
+            remaining -= step
+        }
+    }
+    0
+}
+
+fn main() {
+    args := os.args()
+    ui_port := get_arg_int(args, "--port", 47821)
+    sensor_port := get_arg_int(args, "--sensor-port", 47822)
+    no_window := has_flag(args, "--no-window")
+    no_tray := has_flag(args, "--no-tray")
+    once_mode := has_flag(args, "--once")
+
+    sensor_exe := "native/ghost_win32_sensor.exe"
+    shell_exe := "native/ghost_desktop_shell.exe"
+    config_dir := "config"
+    config_path := "config/settings.json"
+    ui_dir := "ui"
+    mut project_dir := "."
+    match os.cwd() {
+        Ok(p) => { project_dir = str(p) }
+        Err(_) => {}
+    }
+
+    if once_mode {
+        run_once_diagnostics(sensor_exe, sensor_port)
+        return
+    }
+
+    sys.log_info("boot", "Starting GhostMonitor v1.0.0 (Astez Core)", #{
+        "platform": os.platform(),
+        "ui_port": ui_port,
+        "sensor_port": sensor_port
+    })
+
+    initial_cfg := cfg_mod.load_settings(config_path)
+
+    mut bridge := sys.new_win32_bridge(sensor_exe, sensor_port)
+    mut sensor_mode := "once"
+    match bridge.start() {
+        Ok(is_serving) => {
+            if is_serving { sensor_mode = "loopback" }
+            sys.log_info("sensor", "Win32 sensor bridge ready", #{"mode": sensor_mode})
+        }
+        Err(e) => sys.log_error("sensor", "Win32 sensor bridge failed", #{"error": e})
+    }
+
+    actor_ch := chan()
+    port_str := str(ui_port)
+    bind_addr := "127.0.0.1:$port_str"
+    url := "http://$bind_addr"
+
+    spawn(() -> run_ticker_loop(actor_ch))
+    spawn(() -> {
+        http.serve(bind_addr, req -> srv_mod.handle_request(req, actor_ch, ui_dir))
+        0
+    })
+
+    mut tray_active := false
+    if not no_tray {
+        tray_active = tray_mod.launch_desktop_shell(shell_exe, ui_port)
+        sys.log_info("tray", "Win32 Desktop Shell (Tray + Overlay + Hotkeys)", #{"active": tray_active})
+    }
+
+    sys.log_info("server", "GhostMonitor Dashboard ready", #{"url": url})
+
+    if not no_window {
+        launch_desktop_window(url)
+    }
+
+    run_actor_loop(actor_ch, initial_cfg, bridge, sensor_mode, tray_active, config_dir, config_path, project_dir)
+}
+
+main()

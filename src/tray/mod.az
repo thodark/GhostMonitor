@@ -1,0 +1,57 @@
+// GhostMonitor — Stage 6 System Tray, Desktop Shell & Windows Startup Manager
+// Launches native/ghost_desktop_shell.exe (Tray icon + Global Hotkeys + Overlay HUD)
+// and manages HKCU\Software\Microsoft\Windows\CurrentVersion\Run startup entry.
+
+pub fn startup_reg_key() -> str = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run"
+pub fn startup_value_name() -> str = "GhostMonitor"
+
+pub fn is_startup_enabled() -> bool {
+    res := os.exec("reg", ["query", startup_reg_key(), "/v", startup_value_name()])
+    match res {
+        Ok(proc) => proc["code"] == 0
+        Err(_) => false
+    }
+}
+
+pub fn set_startup_enabled(enabled: bool, project_dir: str) -> bool ! str {
+    if enabled {
+        cmd_val := "cmd /c cd /d \"$project_dir\" && vyloz run src/main.az --no-window"
+        res := os.exec("reg", ["add", startup_reg_key(), "/v", startup_value_name(), "/t", "REG_SZ", "/d", cmd_val, "/f"])!
+        if res["code"] != 0 {
+            return Err("Failed to add Windows startup registry entry")
+        }
+        return Ok(true)
+    }
+    res := os.exec("reg", ["delete", startup_reg_key(), "/v", startup_value_name(), "/f"])!
+    // Return code 1 simply means the entry was already absent
+    if res["code"] != 0 and is_startup_enabled() {
+        return Err("Failed to remove Windows startup registry entry")
+    }
+    Ok(false)
+}
+
+pub fn launch_desktop_shell(shell_exe: str, ui_port: i64) -> bool {
+    if not fs.exists(shell_exe) {
+        return false
+    }
+    port_str := str(ui_port)
+    spawn(() -> {
+        os.exec(shell_exe, [port_str])
+        0
+    })
+    true
+}
+
+pub fn status(tray_active: bool, tray_mode: bool, startup_enabled: bool) -> Map {
+    #{
+        "implemented": true,
+        "tray_active": tray_active,
+        "tray_mode": tray_mode,
+        "launch_on_startup": startup_enabled,
+        "hotkeys": #{
+            "gaming_mode": "Ctrl+Shift+G",
+            "overlay_toggle": "Ctrl+Shift+O",
+            "overlay_click_through": "Ctrl+Shift+C"
+        }
+    }
+}

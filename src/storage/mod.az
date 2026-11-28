@@ -1,0 +1,140 @@
+// GhostMonitor — Real Windows Storage Telemetry Processor
+// Tracks logical volumes, SSD/HDD detection, capacity usage, and live per-drive
+// Read/Write bytes-per-second calculated from IOCTL_DISK_PERFORMANCE cumulative counters.
+
+fn round1(v: f64) -> f64 = math.floor(v * 10.0 + 0.5) / 10.0
+fn round2(v: f64) -> f64 = math.floor(v * 100.0 + 0.5) / 100.0
+
+fn clamp_pct(v: f64) -> f64 {
+    if v < 0.0 { return 0.0 }
+    if v > 100.0 { return 100.0 }
+    v
+}
+
+fn bytes_to_gb(bytes: f64) -> f64 {
+    round2(bytes / 1073741824.0)
+}
+
+fn sensor_ok(val) {
+    #{"status": "available", "value": val, "reason": nil}
+}
+
+fn sensor_unavailable(reason: str) {
+    #{"status": "unavailable", "value": nil, "reason": reason}
+}
+
+pub fn compute_rate_bps(prev_bytes: f64, curr_bytes: f64, dt_ms: f64) -> f64 {
+    if dt_ms <= 0.0 {
+        return 0.0
+    }
+    delta := curr_bytes - prev_bytes
+    if delta <= 0.0 {
+        return 0.0
+    }
+    round1((delta * 1000.0) / dt_ms)
+}
+
+pub type StorageMonitor {
+    prev_io: any
+    prev_ts_ms: i64
+}
+
+pub fn new_storage_monitor() -> StorageMonitor {
+    StorageMonitor(#{}, 0)
+}
+
+on StorageMonitor {
+    pub fn process(mut self, raw_disks, ts_ms: i64) {
+        mut dt_ms := 0.0
+        if self.prev_ts_ms > 0 and ts_ms > self.prev_ts_ms {
+            dt_ms = float(ts_ms - self.prev_ts_ms)
+        }
+
+        mut next_io := #{}
+        mut disks_out := []
+        mut total_read_bps := 0.0
+        mut total_write_bps := 0.0
+        mut any_io_ready := false
+
+        for i in 0..raw_disks.len {
+            d := raw_disks[i]
+            letter := str(d["letter"])
+            mount := str(d["mount"])
+            label := if d.has("label") and d["label"] != nil { str(d["label"]) } else { "" }
+            fs_name := if d.has("fs") and d["fs"] != nil { str(d["fs"]) } else { "Unknown" }
+            kind := if d.has("kind") and d["kind"] != nil { str(d["kind"]) } else { "Unknown" }
+            removable := if d.has("removable") { d["removable"] } else { false }
+
+            total_b := float(d["total_bytes"])
+            free_b := float(d["free_bytes"])
+            used_b := if total_b > free_b { total_b - free_b } else { 0.0 }
+            usage_pct := if total_b > 0.0 {
+                round1(clamp_pct((used_b / total_b) * 100.0))
+            } else {
+                0.0
+            }
+
+            io_supported := if d.has("io_supported") { d["io_supported"] } else { false }
+            mut read_bps := sensor_unavailable("Disk performance counter not exposed for this volume")
+            mut write_bps := sensor_unavailable("Disk performance counter not exposed for this volume")
+
+            if io_supported {
+                curr_r := float(d["bytes_read"])
+                curr_w := float(d["bytes_written"])
+                next_io[letter] = #{"read": curr_r, "write": curr_w}
+
+                if dt_ms > 0.0 and self.prev_io.has(letter) {
+                    prev := self.prev_io[letter]
+                    r_rate := compute_rate_bps(float(prev["read"]), curr_r, dt_ms)
+                    w_rate := compute_rate_bps(float(prev["write"]), curr_w, dt_ms)
+                    read_bps = sensor_ok(r_rate)
+                    write_bps = sensor_ok(w_rate)
+                    total_read_bps += r_rate
+                    total_write_bps += w_rate
+                    any_io_ready = true
+                } else {
+                    read_bps = sensor_unavailable("Collecting initial disk I/O baseline")
+                    write_bps = sensor_unavailable("Collecting initial disk I/O baseline")
+                }
+            }
+
+            disks_out.push(#{
+                "letter": letter,
+                "mount": mount,
+                "label": label,
+                "filesystem": fs_name,
+                "kind": kind,
+                "removable": removable,
+                "total_bytes": int(total_b),
+                "used_bytes": int(used_b),
+                "free_bytes": int(free_b),
+                "total_gib": bytes_to_gb(total_b),
+                "used_gib": bytes_to_gb(used_b),
+                "free_gib": bytes_to_gb(free_b),
+                "usage_pct": usage_pct,
+                "read_bps": read_bps,
+                "write_bps": write_bps
+            })
+        }
+
+        self.prev_io = next_io
+        self.prev_ts_ms = ts_ms
+
+        agg_read := if any_io_ready {
+            sensor_ok(round1(total_read_bps))
+        } else {
+            sensor_unavailable("Waiting for disk I/O sample delta")
+        }
+        agg_write := if any_io_ready {
+            sensor_ok(round1(total_write_bps))
+        } else {
+            sensor_unavailable("Waiting for disk I/O sample delta")
+        }
+
+        #{
+            "disks": disks_out,
+            "total_read_bps": agg_read,
+            "total_write_bps": agg_write
+        }
+    }
+}

@@ -1,0 +1,130 @@
+// GhostMonitor — Extensible FPS & Frame-Time Analysis Module
+// Implements real frame-time statistics (Current FPS, Average FPS, 1% Low FPS)
+// in pure Astez. Never fabricates system-wide FPS when no PresentMon/ETW capture
+// source is attached.
+
+fn round1(v: f64) -> f64 = math.floor(v * 10.0 + 0.5) / 10.0
+
+fn sensor_ok(val) {
+    #{"status": "available", "value": val, "reason": nil}
+}
+
+fn sensor_unavailable(reason: str) {
+    #{"status": "unavailable", "value": nil, "reason": reason}
+}
+
+// Insertion sort for small bounded frame-time buffers (ascending, ms)
+fn sort_f64_asc(items) {
+    mut arr := []
+    for i in 0..items.len {
+        arr.push(float(items[i]))
+    }
+    for i in 1..arr.len {
+        key := arr[i]
+        mut j := i - 1
+        while j >= 0 and arr[j] > key {
+            arr[j + 1] = arr[j]
+            j -= 1
+        }
+        arr[j + 1] = key
+    }
+    arr
+}
+
+pub type FpsTracker {
+    cap: i64
+    head: i64
+    count: i64
+    frame_times_ms: any
+    capture_attached: bool
+    provider_name: str
+}
+
+pub fn new_fps_tracker(capacity: i64) -> FpsTracker {
+    safe_cap := if capacity < 10 { 10 } else { capacity }
+    FpsTracker(safe_cap, 0, 0, [], false, "None (ETW/PresentMon provider interface ready)")
+}
+
+on FpsTracker {
+    pub fn attach_provider(mut self, name: str) {
+        self.capture_attached = true
+        self.provider_name = name
+    }
+
+    pub fn detach_provider(mut self) {
+        self.capture_attached = false
+        self.provider_name = "None (ETW/PresentMon provider interface ready)"
+        self.head = 0
+        self.count = 0
+        self.frame_times_ms = []
+    }
+
+    pub fn push_frame_time_ms(mut self, ft_ms: f64) {
+        if ft_ms <= 0.0 {
+            return
+        }
+        if self.frame_times_ms.len < self.cap {
+            self.frame_times_ms.push(ft_ms)
+            self.count += 1
+        } else {
+            self.frame_times_ms[self.head] = ft_ms
+            self.head = (self.head + 1) % self.cap
+        }
+    }
+
+    pub fn snapshot(self) {
+        if not self.capture_attached or self.count == 0 {
+            reason := "No active game frame-time capture provider attached (requires ETW/PresentMon DXGI hook — system-wide FPS is never simulated)"
+            return #{
+                "capture_attached": self.capture_attached,
+                "provider": self.provider_name,
+                "sample_count": self.count,
+                "current_fps": sensor_unavailable(reason),
+                "average_fps": sensor_unavailable(reason),
+                "low_1_percent_fps": sensor_unavailable(reason),
+                "frame_times_ms": []
+            }
+        }
+
+        mut ordered := []
+        mut sum_ms := 0.0
+        for i in 0..self.count {
+            idx := (self.head + i) % self.cap
+            ft := float(self.frame_times_ms[idx])
+            ordered.push(round1(ft))
+            sum_ms += ft
+        }
+
+        last_ft := ordered[ordered.len - 1]
+        current_fps := if last_ft > 0.0 { round1(1000.0 / last_ft) } else { 0.0 }
+        avg_ft := sum_ms / float(ordered.len)
+        avg_fps := if avg_ft > 0.0 { round1(1000.0 / avg_ft) } else { 0.0 }
+
+        // 1% Low FPS: mean of slowest 1% frame times (requires >= 20 frames for statistical validity)
+        mut low_1 := sensor_unavailable("Requires at least 20 captured frames to compute 1% Low FPS")
+        if ordered.len >= 20 {
+            sorted := sort_f64_asc(ordered)
+            mut worst_count := int(math.ceil(float(sorted.len) * 0.01))
+            if worst_count < 1 { worst_count = 1 }
+            mut worst_sum := 0.0
+            start_idx := sorted.len - worst_count
+            for i in start_idx..sorted.len {
+                worst_sum += sorted[i]
+            }
+            worst_avg_ms := worst_sum / float(worst_count)
+            if worst_avg_ms > 0.0 {
+                low_1 = sensor_ok(round1(1000.0 / worst_avg_ms))
+            }
+        }
+
+        #{
+            "capture_attached": true,
+            "provider": self.provider_name,
+            "sample_count": ordered.len,
+            "current_fps": sensor_ok(current_fps),
+            "average_fps": sensor_ok(avg_fps),
+            "low_1_percent_fps": low_1,
+            "frame_times_ms": ordered
+        }
+    }
+}

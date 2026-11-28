@@ -1,0 +1,126 @@
+// GhostMonitor — Stage 4 Real Windows Network Telemetry Module
+// Computes per-interface download/upload throughput (B/s) from GetIfTable2 64-bit octet deltas,
+// tracks cumulative transferred bytes, and supports interactive Network Interface selection.
+
+fn round1(v: f64) -> f64 = math.floor(v * 10.0 + 0.5) / 10.0
+
+fn sensor_ok(val) -> Map {
+    #{"status": "available", "value": val, "reason": nil}
+}
+
+fn sensor_unavailable(reason: str) -> Map {
+    #{"status": "unavailable", "value": nil, "reason": reason}
+}
+
+pub fn compute_rate_bps(prev_bytes: f64, curr_bytes: f64, dt_ms: f64) -> f64 {
+    if dt_ms <= 0.0 { return 0.0 }
+    delta := curr_bytes - prev_bytes
+    if delta <= 0.0 { return 0.0 }
+    round1((delta * 1000.0) / dt_ms)
+}
+
+pub type NetworkMonitor {
+    prev_counters: any
+    prev_ts_ms: i64
+    selected_id: str
+}
+
+pub fn new_network_monitor(selected_id: str) -> NetworkMonitor {
+    NetworkMonitor(#{}, 0, selected_id)
+}
+
+on NetworkMonitor {
+    pub fn select_interface(mut self, id: str) {
+        self.selected_id = id
+    }
+
+    pub fn process(mut self, raw_ifaces, ts_ms: i64) -> Map {
+        if raw_ifaces == nil or raw_ifaces.len == 0 {
+            reason := "No active hardware network adapters detected"
+            return #{
+                "available": false,
+                "selected_id": self.selected_id,
+                "selected_name": nil,
+                "interfaces": [],
+                "download_bps": sensor_unavailable(reason),
+                "upload_bps": sensor_unavailable(reason),
+                "total_downloaded_bytes": sensor_unavailable(reason),
+                "total_uploaded_bytes": sensor_unavailable(reason)
+            }
+        }
+
+        mut dt_ms := 0.0
+        if self.prev_ts_ms > 0 and ts_ms > self.prev_ts_ms {
+            dt_ms = float(ts_ms - self.prev_ts_ms)
+        }
+
+        mut next_counters := #{}
+        mut ifaces_out := []
+        mut chosen_idx := -1
+        mut best_up_idx := -1
+        mut best_up_bytes := -1.0
+
+        for i in 0..raw_ifaces.len {
+            row := raw_ifaces[i]
+            id := str(row["id"])
+            name := str(row["name"])
+            desc := if row.has("description") and row["description"] != nil { str(row["description"]) } else { name }
+            st := if row.has("status") and row["status"] != nil { str(row["status"]) } else { "down" }
+            link_mbps := if row.has("link_mbps") and row["link_mbps"] != nil { int(row["link_mbps"]) } else { 0 }
+            rx := float(row["rx_bytes"])
+            tx := float(row["tx_bytes"])
+
+            next_counters[id] = #{"rx": rx, "tx": tx}
+
+            mut down_bps := sensor_unavailable("Collecting initial network baseline")
+            mut up_bps := sensor_unavailable("Collecting initial network baseline")
+            if dt_ms > 0.0 and self.prev_counters.has(id) {
+                prev := self.prev_counters[id]
+                down_bps = sensor_ok(compute_rate_bps(float(prev["rx"]), rx, dt_ms))
+                up_bps = sensor_ok(compute_rate_bps(float(prev["tx"]), tx, dt_ms))
+            }
+
+            if self.selected_id != "" and self.selected_id == id {
+                chosen_idx = i
+            }
+            if st == "up" and (rx + tx) > best_up_bytes {
+                best_up_bytes = rx + tx
+                best_up_idx = i
+            }
+
+            ifaces_out.push(#{
+                "id": id,
+                "name": name,
+                "description": desc,
+                "status": st,
+                "link_mbps": link_mbps,
+                "download_bps": down_bps,
+                "upload_bps": up_bps,
+                "total_downloaded_bytes": int(rx),
+                "total_uploaded_bytes": int(tx)
+            })
+        }
+
+        self.prev_counters = next_counters
+        self.prev_ts_ms = ts_ms
+
+        if chosen_idx < 0 {
+            chosen_idx = if best_up_idx >= 0 { best_up_idx } else { 0 }
+        }
+        chosen := ifaces_out[chosen_idx]
+        self.selected_id = str(chosen["id"])
+
+        #{
+            "available": true,
+            "selected_id": chosen["id"],
+            "selected_name": chosen["name"],
+            "selected_status": chosen["status"],
+            "selected_link_mbps": chosen["link_mbps"],
+            "interfaces": ifaces_out,
+            "download_bps": chosen["download_bps"],
+            "upload_bps": chosen["upload_bps"],
+            "total_downloaded_bytes": sensor_ok(chosen["total_downloaded_bytes"]),
+            "total_uploaded_bytes": sensor_ok(chosen["total_uploaded_bytes"])
+        }
+    }
+}

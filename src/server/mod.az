@@ -1,0 +1,126 @@
+// GhostMonitor — Lightweight Astez HTTP Server & API Router (Stages 1–6)
+// Serves Dark UI Dashboard & lean JSON endpoints via Actor RPC channel.
+
+fn json_response(status: i64, body_str: str) -> Map {
+    #{
+        "status": status,
+        "content_type": "application/json; charset=utf-8",
+        "body": body_str
+    }
+}
+
+fn static_file_response(path: str, content_type: str) -> Map {
+    if not fs.exists(path) {
+        return json_response(404, json.stringify(#{"error": "asset_not_found", "path": path}))
+    }
+    res := fs.read_text(path)
+    match res {
+        Ok(content) => #{
+            "status": 200,
+            "content_type": content_type,
+            "body": content
+        }
+        Err(e) => json_response(500, json.stringify(#{"error": "read_failed", "detail": e}))
+    }
+}
+
+fn actor_call(actor_ch, cmd: str, payload) {
+    reply := chan()
+    actor_ch.send(#{"cmd": cmd, "payload": payload, "reply": reply})
+    reply.recv()
+}
+
+pub fn handle_request(req: Map, actor_ch, ui_dir: str) -> Map {
+    method := if req.has("method") and req["method"] != nil { str(req["method"]) } else { "GET" }
+    raw_path := if req.has("path") and req["path"] != nil { str(req["path"]) } else { "/" }
+    body := if req.has("body") and req["body"] != nil { str(req["body"]) } else { "" }
+
+    parts := raw_path.split("?")
+    path := parts[0]
+
+    // Static Dark UI assets
+    if method == "GET" and (path == "/" or path == "/index.html") {
+        return static_file_response("$ui_dir/index.html", "text/html; charset=utf-8")
+    }
+    if method == "GET" and path == "/app.css" {
+        return static_file_response("$ui_dir/app.css", "text/css; charset=utf-8")
+    }
+    if method == "GET" and path == "/app.js" {
+        return static_file_response("$ui_dir/app.js", "application/javascript; charset=utf-8")
+    }
+
+    // Core Telemetry APIs
+    if method == "GET" and path == "/api/snapshot" {
+        return json_response(200, actor_call(actor_ch, "get_snapshot", nil))
+    }
+    if method == "GET" and path == "/api/history" {
+        return json_response(200, actor_call(actor_ch, "get_history", nil))
+    }
+    if method == "GET" and path == "/api/health" {
+        return json_response(200, actor_call(actor_ch, "get_health", nil))
+    }
+
+    // Stage 4: Network Interface Selector
+    if method == "POST" and path == "/api/network/select" {
+        match json.parse(body) {
+            Ok(incoming) => {
+                id := if incoming.has("id") and incoming["id"] != nil { str(incoming["id"]) } else { "" }
+                return json_response(200, actor_call(actor_ch, "select_network", id))
+            }
+            Err(e) => return json_response(400, json.stringify(#{"error": "invalid_json", "detail": e}))
+        }
+    }
+
+    // Stage 5: Gaming Mode & Floating Overlay
+    if method == "POST" and path == "/api/gaming" {
+        match json.parse(body) {
+            Ok(incoming) => return json_response(200, actor_call(actor_ch, "update_gaming", incoming))
+            Err(e) => return json_response(400, json.stringify(#{"error": "invalid_json", "detail": e}))
+        }
+    }
+    if method == "GET" and path == "/api/overlay" {
+        return json_response(200, actor_call(actor_ch, "get_overlay", nil))
+    }
+    if method == "POST" and path == "/api/overlay" {
+        match json.parse(body) {
+            Ok(incoming) => return json_response(200, actor_call(actor_ch, "update_overlay", incoming))
+            Err(e) => return json_response(400, json.stringify(#{"error": "invalid_json", "detail": e}))
+        }
+    }
+
+    // Stage 6: Startup & Graceful Shutdown (from Tray Menu)
+    if method == "POST" and path == "/api/startup" {
+        match json.parse(body) {
+            Ok(incoming) => {
+                enabled := if incoming.has("enabled") { incoming["enabled"] } else { false }
+                return json_response(200, actor_call(actor_ch, "set_startup", enabled))
+            }
+            Err(e) => return json_response(400, json.stringify(#{"error": "invalid_json", "detail": e}))
+        }
+    }
+    if method == "POST" and path == "/api/shutdown" {
+        return json_response(200, actor_call(actor_ch, "shutdown", nil))
+    }
+
+    // Settings & Visibility Power Throttling
+    if method == "GET" and path == "/api/settings" {
+        return json_response(200, actor_call(actor_ch, "get_settings", nil))
+    }
+    if method == "POST" and path == "/api/settings" {
+        match json.parse(body) {
+            Ok(incoming) => return json_response(200, actor_call(actor_ch, "update_settings", incoming))
+            Err(e) => return json_response(400, json.stringify(#{"error": "invalid_json", "detail": e}))
+        }
+    }
+    if method == "POST" and path == "/api/visibility" {
+        match json.parse(body) {
+            Ok(incoming) => {
+                vis := if incoming.has("visible") { incoming["visible"] } else { true }
+                return json_response(200, actor_call(actor_ch, "set_visibility", vis))
+            }
+            Err(e) => return json_response(400, json.stringify(#{"error": "invalid_json", "detail": e}))
+        }
+    }
+
+    json_response(404, json.stringify(#{"error": "not_found", "path": path}))
+}

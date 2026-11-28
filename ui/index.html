@@ -1,0 +1,540 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>GhostMonitor</title>
+  <link rel="stylesheet" href="/app.css" />
+</head>
+<body data-theme="obsidian-cyan">
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M4 16l4-8 4 5 4-9 4 12" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </div>
+        <div class="brand-text">
+          <span class="brand-name">GhostMonitor</span>
+          <span class="brand-sub">Astez Core v1.0</span>
+        </div>
+      </div>
+
+      <nav class="nav" aria-label="Primary">
+        <button class="nav-item active" data-view="overview"><span class="nav-icon">◈</span><span>Overview</span></button>
+        <button class="nav-item" data-view="cpu"><span class="nav-icon">▣</span><span>CPU</span></button>
+        <button class="nav-item" data-view="gpu"><span class="nav-icon">⬡</span><span>GPU</span></button>
+        <button class="nav-item" data-view="memory"><span class="nav-icon">▤</span><span>Memory</span></button>
+        <button class="nav-item" data-view="storage"><span class="nav-icon">⛁</span><span>Storage</span></button>
+        <button class="nav-item" data-view="network"><span class="nav-icon">⇅</span><span>Network</span></button>
+        <div class="nav-spacer"></div>
+        <button class="nav-item" data-view="settings"><span class="nav-icon">⚙</span><span>Settings</span></button>
+      </nav>
+
+      <div class="sidebar-actions">
+        <button class="action-btn" id="btn-gaming" title="Ctrl+Shift+G">
+          <span class="action-dot" id="dot-gaming"></span>
+          <span>Gaming Mode</span>
+        </button>
+        <button class="action-btn" id="btn-overlay" title="Ctrl+Shift+O">
+          <span class="action-dot" id="dot-overlay"></span>
+          <span>Floating Overlay</span>
+        </button>
+      </div>
+
+      <div class="sidebar-footer">
+        <div class="health-row">
+          <span class="status-dot" id="conn-dot"></span>
+          <span id="conn-label">Connecting...</span>
+        </div>
+        <div class="health-meta" id="worker-meta">Interval: -- • Sample: --</div>
+      </div>
+    </aside>
+
+    <main class="main-area">
+      <header class="topbar">
+        <div>
+          <h1 class="page-title" id="page-title">Overview</h1>
+          <p class="page-subtitle" id="page-subtitle">Real-time Windows hardware telemetry powered by Astez (.az)</p>
+        </div>
+        <div class="topbar-badges">
+          <span class="pill pill-gaming hidden" id="pill-gaming">GAMING MODE</span>
+          <span class="pill pill-accent" id="pill-interval">1000 ms</span>
+          <span class="pill" id="pill-uptime">Uptime --</span>
+        </div>
+      </header>
+
+      <div class="content-scroll">
+        <!-- OVERVIEW VIEW -->
+        <section class="view active" id="view-overview">
+          <div class="kpi-grid">
+            <div class="panel kpi-panel">
+              <div class="kpi-head">
+                <span class="kpi-label">CPU Utilization</span>
+                <span class="kpi-tag accent-blue" id="ov-cpu-clock">-- MHz</span>
+              </div>
+              <div class="kpi-value" id="ov-cpu-pct">--</div>
+              <div class="kpi-foot" id="ov-cpu-sub">--</div>
+            </div>
+
+            <div class="panel kpi-panel">
+              <div class="kpi-head">
+                <span class="kpi-label">GPU Utilization</span>
+                <span class="kpi-tag accent-cyan" id="ov-gpu-temp">-- °C</span>
+              </div>
+              <div class="kpi-value" id="ov-gpu-pct">--</div>
+              <div class="kpi-foot" id="ov-gpu-sub">--</div>
+            </div>
+
+            <div class="panel kpi-panel">
+              <div class="kpi-head">
+                <span class="kpi-label">Memory Usage</span>
+                <span class="kpi-tag" id="ov-ram-avail">-- free</span>
+              </div>
+              <div class="kpi-value" id="ov-ram-pct">--</div>
+              <div class="kpi-foot" id="ov-ram-sub">--</div>
+            </div>
+
+            <div class="panel kpi-panel">
+              <div class="kpi-head">
+                <span class="kpi-label">Network Activity</span>
+                <span class="kpi-tag" id="ov-net-iface">--</span>
+              </div>
+              <div class="kpi-value kpi-value-sm" id="ov-net-io">--</div>
+              <div class="kpi-foot" id="ov-net-sub">--</div>
+            </div>
+          </div>
+
+          <div class="panel chart-panel">
+            <div class="panel-header">
+              <div>
+                <h2>Real-Time Utilization History</h2>
+                <span class="panel-desc" id="ov-chart-desc">Bounded Astez RingBuffer time-series (0–100%)</span>
+              </div>
+              <div class="legend">
+                <span class="legend-item"><i class="swatch blue"></i>CPU %</span>
+                <span class="legend-item"><i class="swatch purple"></i>GPU %</span>
+                <span class="legend-item"><i class="swatch cyan"></i>RAM %</span>
+              </div>
+            </div>
+            <div class="canvas-wrap"><canvas id="chart-overview" height="210"></canvas></div>
+          </div>
+
+          <div class="split-grid">
+            <div class="panel">
+              <div class="panel-header">
+                <h2>Hardware Profile</h2>
+                <span class="panel-desc">Live Windows kernel &amp; NVML sensors</span>
+              </div>
+              <dl class="spec-list">
+                <div class="spec-row"><dt>Processor</dt><dd id="spec-cpu-brand">--</dd></div>
+                <div class="spec-row"><dt>Primary GPU</dt><dd id="spec-gpu-name">--</dd></div>
+                <div class="spec-row"><dt>CPU / GPU Temp</dt><dd id="spec-temps">--</dd></div>
+                <div class="spec-row"><dt>Physical Memory</dt><dd id="spec-ram-total">--</dd></div>
+                <div class="spec-row"><dt>Disk Activity</dt><dd id="spec-disk-io">--</dd></div>
+                <div class="spec-row"><dt>FPS Capture</dt><dd id="spec-fps-state">--</dd></div>
+              </dl>
+            </div>
+
+            <div class="panel">
+              <div class="panel-header">
+                <h2>Storage Volumes</h2>
+                <span class="panel-desc">Capacity &amp; live I/O throughput</span>
+              </div>
+              <div class="volume-compact-list" id="ov-disks"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- CPU VIEW -->
+        <section class="view" id="view-cpu">
+          <div class="kpi-grid">
+            <div class="panel kpi-panel">
+              <div class="kpi-head"><span class="kpi-label">Total Utilization</span></div>
+              <div class="kpi-value" id="cpu-total-pct">--</div>
+              <div class="kpi-foot" id="cpu-brand-short">--</div>
+            </div>
+            <div class="panel kpi-panel">
+              <div class="kpi-head"><span class="kpi-label">Live Clock Speed</span></div>
+              <div class="kpi-value" id="cpu-live-mhz">--</div>
+              <div class="kpi-foot" id="cpu-base-mhz">Base: --</div>
+            </div>
+            <div class="panel kpi-panel">
+              <div class="kpi-head"><span class="kpi-label">Cores / Threads</span></div>
+              <div class="kpi-value" id="cpu-topo">--</div>
+              <div class="kpi-foot">Logical processors tracked</div>
+            </div>
+            <div class="panel kpi-panel">
+              <div class="kpi-head"><span class="kpi-label">Temperature</span></div>
+              <div class="kpi-value kpi-value-sm" id="cpu-temp-val">--</div>
+              <div class="kpi-foot" id="cpu-temp-reason">--</div>
+            </div>
+          </div>
+
+          <div class="panel chart-panel">
+            <div class="panel-header">
+              <div>
+                <h2>CPU Utilization Timeline</h2>
+                <span class="panel-desc">Computed in Astez from NtQuerySystemInformation 100ns kernel ticks</span>
+              </div>
+              <div class="legend"><span class="legend-item"><i class="swatch blue"></i>Total CPU %</span></div>
+            </div>
+            <div class="canvas-wrap"><canvas id="chart-cpu" height="200"></canvas></div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-header">
+              <div>
+                <h2>Per-Core Utilization</h2>
+                <span class="panel-desc">Individual logical processor load (%) and power clock</span>
+              </div>
+            </div>
+            <div class="cores-grid" id="cpu-cores-grid"></div>
+          </div>
+        </section>
+
+        <!-- GPU VIEW (Stage 3 Real NVIDIA NVML + Extensible DXGI) -->
+        <section class="view" id="view-gpu">
+          <div class="kpi-grid">
+            <div class="panel kpi-panel">
+              <div class="kpi-head">
+                <span class="kpi-label">GPU Utilization</span>
+                <span class="kpi-tag accent-blue" id="gpu-provider-tag">--</span>
+              </div>
+              <div class="kpi-value" id="gpu-util-pct">--</div>
+              <div class="kpi-foot" id="gpu-name-sub">--</div>
+            </div>
+            <div class="panel kpi-panel">
+              <div class="kpi-head"><span class="kpi-label">VRAM Usage</span></div>
+              <div class="kpi-value kpi-value-sm" id="gpu-vram-val">--</div>
+              <div class="kpi-foot" id="gpu-vram-sub">--</div>
+            </div>
+            <div class="panel kpi-panel">
+              <div class="kpi-head"><span class="kpi-label">Temperature &amp; Clock</span></div>
+              <div class="kpi-value kpi-value-sm" id="gpu-temp-val">--</div>
+              <div class="kpi-foot" id="gpu-clock-sub">--</div>
+            </div>
+            <div class="panel kpi-panel">
+              <div class="kpi-head"><span class="kpi-label">Power Draw</span></div>
+              <div class="kpi-value kpi-value-sm" id="gpu-power-val">--</div>
+              <div class="kpi-foot" id="gpu-power-sub">--</div>
+            </div>
+          </div>
+
+          <div class="panel chart-panel">
+            <div class="panel-header">
+              <div>
+                <h2>GPU Utilization History</h2>
+                <span class="panel-desc">Live NVIDIA NVML telemetry (bounded Astez RingBuffer)</span>
+              </div>
+              <div class="legend"><span class="legend-item"><i class="swatch purple"></i>GPU %</span></div>
+            </div>
+            <div class="canvas-wrap"><canvas id="chart-gpu" height="200"></canvas></div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-header">
+              <div>
+                <h2>Detected Graphics Adapters</h2>
+                <span class="panel-desc">NVIDIA NVML primary backend with extensible DXGI vendor discovery (AMD/Intel)</span>
+              </div>
+            </div>
+            <div class="disk-table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Adapter</th>
+                    <th>Vendor</th>
+                    <th>Provider</th>
+                    <th>Load</th>
+                    <th>VRAM</th>
+                    <th>Temp</th>
+                    <th>Clock</th>
+                    <th>Power</th>
+                  </tr>
+                </thead>
+                <tbody id="gpu-table-body"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- MEMORY VIEW -->
+        <section class="view" id="view-memory">
+          <div class="kpi-grid">
+            <div class="panel kpi-panel">
+              <div class="kpi-head"><span class="kpi-label">In Use</span></div>
+              <div class="kpi-value" id="mem-used-gib">--</div>
+              <div class="kpi-foot" id="mem-pct-sub">--</div>
+            </div>
+            <div class="panel kpi-panel">
+              <div class="kpi-head"><span class="kpi-label">Available</span></div>
+              <div class="kpi-value" id="mem-avail-gib">--</div>
+              <div class="kpi-foot">Ready for allocation</div>
+            </div>
+            <div class="panel kpi-panel">
+              <div class="kpi-head"><span class="kpi-label">Total Physical RAM</span></div>
+              <div class="kpi-value" id="mem-total-gib">--</div>
+              <div class="kpi-foot">GlobalMemoryStatusEx</div>
+            </div>
+            <div class="panel kpi-panel">
+              <div class="kpi-head"><span class="kpi-label">Commit Charge</span></div>
+              <div class="kpi-value kpi-value-sm" id="mem-commit">--</div>
+              <div class="kpi-foot">Physical + Pagefile</div>
+            </div>
+          </div>
+
+          <div class="panel chart-panel">
+            <div class="panel-header">
+              <div>
+                <h2>RAM Utilization History</h2>
+                <span class="panel-desc">Bounded RingBuffer memory timeline (0–100%)</span>
+              </div>
+              <div class="legend"><span class="legend-item"><i class="swatch cyan"></i>RAM %</span></div>
+            </div>
+            <div class="canvas-wrap"><canvas id="chart-ram" height="220"></canvas></div>
+          </div>
+        </section>
+
+        <!-- STORAGE VIEW -->
+        <section class="view" id="view-storage">
+          <div class="panel chart-panel">
+            <div class="panel-header">
+              <div>
+                <h2>Combined Disk I/O Activity</h2>
+                <span class="panel-desc">Live throughput from IOCTL_DISK_PERFORMANCE cumulative byte deltas</span>
+              </div>
+              <div class="legend">
+                <span class="legend-item"><i class="swatch blue"></i>Read: <strong id="sto-read-now">--</strong></span>
+                <span class="legend-item"><i class="swatch cyan"></i>Write: <strong id="sto-write-now">--</strong></span>
+              </div>
+            </div>
+            <div class="canvas-wrap"><canvas id="chart-disk" height="190"></canvas></div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-header">
+              <div>
+                <h2>Logical Volumes</h2>
+                <span class="panel-desc">Per-volume capacity, media type (SSD/HDD), and live Read/Write rates</span>
+              </div>
+            </div>
+            <div class="disk-table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Volume</th>
+                    <th>Type</th>
+                    <th>Filesystem</th>
+                    <th>Capacity</th>
+                    <th>Usage</th>
+                    <th>Read / s</th>
+                    <th>Write / s</th>
+                  </tr>
+                </thead>
+                <tbody id="storage-table-body"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- NETWORK VIEW (Stage 4 Real GetIfTable2) -->
+        <section class="view" id="view-network">
+          <div class="panel">
+            <div class="panel-header">
+              <div>
+                <h2>Active Network Interface</h2>
+                <span class="panel-desc">Windows IP Helper API (GetIfTable2) — switch adapter live</span>
+              </div>
+              <select id="net-iface-select" class="input-select"></select>
+            </div>
+            <div class="kpi-grid">
+              <div class="kpi-panel flat-stat">
+                <span class="kpi-label">Download Speed</span>
+                <div class="kpi-value kpi-value-sm" id="net-down-now">--</div>
+              </div>
+              <div class="kpi-panel flat-stat">
+                <span class="kpi-label">Upload Speed</span>
+                <div class="kpi-value kpi-value-sm" id="net-up-now">--</div>
+              </div>
+              <div class="kpi-panel flat-stat">
+                <span class="kpi-label">Total Downloaded</span>
+                <div class="kpi-value kpi-value-sm" id="net-total-down">--</div>
+              </div>
+              <div class="kpi-panel flat-stat">
+                <span class="kpi-label">Total Uploaded</span>
+                <div class="kpi-value kpi-value-sm" id="net-total-up">--</div>
+              </div>
+            </div>
+          </div>
+
+          <div class="panel chart-panel">
+            <div class="panel-header">
+              <div>
+                <h2>Network Throughput History</h2>
+                <span class="panel-desc">Selected interface Download &amp; Upload rate (RingBuffer)</span>
+              </div>
+              <div class="legend">
+                <span class="legend-item"><i class="swatch cyan"></i>Download</span>
+                <span class="legend-item"><i class="swatch blue"></i>Upload</span>
+              </div>
+            </div>
+            <div class="canvas-wrap"><canvas id="chart-net" height="210"></canvas></div>
+          </div>
+        </section>
+
+        <!-- SETTINGS VIEW (Stages 1–6 Live Controls) -->
+        <section class="view" id="view-settings">
+          <div class="panel">
+            <div class="panel-header">
+              <div>
+                <h2>Monitoring Engine</h2>
+                <span class="panel-desc">Persisted to <code>config/settings.json</code> only when modified</span>
+              </div>
+              <span class="save-status" id="settings-status"></span>
+            </div>
+
+            <div class="settings-list">
+              <div class="setting-row">
+                <div>
+                  <div class="setting-title">Monitoring Interval</div>
+                  <div class="setting-desc">Controls Astez hardware worker cadence (default: 1000ms)</div>
+                </div>
+                <select id="set-interval" class="input-select">
+                  <option value="500">500 ms (High responsiveness)</option>
+                  <option value="1000">1000 ms (Default balanced)</option>
+                  <option value="2000">2000 ms (Low power)</option>
+                  <option value="5000">5000 ms (Ultra low overhead)</option>
+                </select>
+              </div>
+
+              <div class="setting-row">
+                <div>
+                  <div class="setting-title">History Buffer Size</div>
+                  <div class="setting-desc">Fixed O(1) RingBuffer capacity</div>
+                </div>
+                <select id="set-history" class="input-select">
+                  <option value="30">30 samples</option>
+                  <option value="60">60 samples (Default)</option>
+                  <option value="120">120 samples</option>
+                  <option value="180">180 samples</option>
+                </select>
+              </div>
+
+              <div class="setting-row">
+                <div>
+                  <div class="setting-title">Reduce Polling When Minimized</div>
+                  <div class="setting-desc">Automatically slows polling to save CPU when window &amp; overlay are hidden</div>
+                </div>
+                <label class="toggle"><input type="checkbox" id="set-reduce-min" /><span class="toggle-slider"></span></label>
+              </div>
+
+              <div class="setting-row">
+                <div>
+                  <div class="setting-title">Minimized Polling Interval</div>
+                  <div class="setting-desc">Background cadence while minimized</div>
+                </div>
+                <select id="set-min-interval" class="input-select">
+                  <option value="3000">3000 ms</option>
+                  <option value="5000">5000 ms (Default)</option>
+                  <option value="10000">10000 ms</option>
+                </select>
+              </div>
+
+              <div class="setting-row">
+                <div>
+                  <div class="setting-title">Accent Theme</div>
+                  <div class="setting-desc">Dark Charcoal UI with Electric Blue &amp; Cyan palette</div>
+                </div>
+                <select id="set-theme" class="input-select">
+                  <option value="obsidian-cyan">Obsidian Cyan</option>
+                  <option value="graphite-blue">Graphite Electric Blue</option>
+                </select>
+              </div>
+            </div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-header">
+              <div>
+                <h2>Gaming Mode &amp; Floating Overlay</h2>
+                <span class="panel-desc">Native Win32 HUD (~2MB RAM, draggable, optional click-through)</span>
+              </div>
+            </div>
+            <div class="settings-list">
+              <div class="setting-row">
+                <div>
+                  <div class="setting-title">Gaming Mode <span class="nav-tag">Ctrl+Shift+G</span></div>
+                  <div class="setting-desc">Throttles secondary Storage/Network polls, disables UI animations, never touches other processes</div>
+                </div>
+                <label class="toggle"><input type="checkbox" id="set-gaming" /><span class="toggle-slider"></span></label>
+              </div>
+              <div class="setting-row">
+                <div>
+                  <div class="setting-title">Floating Always-on-Top Overlay <span class="nav-tag">Ctrl+Shift+O</span></div>
+                  <div class="setting-desc">Translucent Win32 HUD window showing live CPU, GPU, RAM &amp; FPS</div>
+                </div>
+                <label class="toggle"><input type="checkbox" id="set-overlay" /><span class="toggle-slider"></span></label>
+              </div>
+              <div class="setting-row">
+                <div>
+                  <div class="setting-title">Overlay Click-Through Mode <span class="nav-tag">Ctrl+Shift+C</span></div>
+                  <div class="setting-desc">Passes mouse clicks straight through the HUD into your game</div>
+                </div>
+                <label class="toggle"><input type="checkbox" id="set-click-through" /><span class="toggle-slider"></span></label>
+              </div>
+              <div class="setting-row">
+                <div>
+                  <div class="setting-title">Overlay Metrics</div>
+                  <div class="setting-desc">Choose which counters appear on the compact HUD</div>
+                </div>
+                <div class="chip-row">
+                  <label class="chip"><input type="checkbox" id="ovl-show-cpu" /> CPU</label>
+                  <label class="chip"><input type="checkbox" id="ovl-show-gpu" /> GPU</label>
+                  <label class="chip"><input type="checkbox" id="ovl-show-ram" /> RAM</label>
+                  <label class="chip"><input type="checkbox" id="ovl-show-fps" /> FPS</label>
+                </div>
+              </div>
+              <div class="setting-row">
+                <div>
+                  <div class="setting-title">Overlay Opacity</div>
+                  <div class="setting-desc">Adjust HUD translucency (90–255)</div>
+                </div>
+                <input type="range" id="set-opacity" min="90" max="255" step="5" class="input-range" />
+              </div>
+            </div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-header">
+              <div>
+                <h2>System Tray &amp; Windows Startup</h2>
+                <span class="panel-desc">Background Tray persistence and Windows Run Registry integration</span>
+              </div>
+            </div>
+            <div class="settings-list">
+              <div class="setting-row">
+                <div>
+                  <div class="setting-title">Keep Running in System Tray</div>
+                  <div class="setting-desc">Closing the dashboard window keeps GhostMonitor alive in the Windows tray</div>
+                </div>
+                <label class="toggle"><input type="checkbox" id="set-tray-mode" /><span class="toggle-slider"></span></label>
+              </div>
+              <div class="setting-row">
+                <div>
+                  <div class="setting-title">Launch with Windows</div>
+                  <div class="setting-desc">Registers under <code>HKCU\Software\Microsoft\Windows\CurrentVersion\Run</code></div>
+                </div>
+                <label class="toggle"><input type="checkbox" id="set-startup" /><span class="toggle-slider"></span></label>
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

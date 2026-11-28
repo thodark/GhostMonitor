@@ -1,0 +1,24 @@
+// GhostMonitor — Structured JSON Logger
+
+pub fn log_event(level: str, component: str, message: str, fields) {
+    entry := #{
+        "ts_ms": time.ms(),
+        "level": level,
+        "component": component,
+        "msg": message,
+        "fields": fields
+    }
+    print(json.stringify(entry))
+}
+
+pub fn info(component: str, message: str, fields) {
+    log_event("INFO", component, message, fields)
+}
+
+pub fn warn(component: str, message: str, fields) {
+    log_event("WARN", component, message, fields)
+}
+
+pub fn error(component: str, message: str, fields) {
+    log_event("ERROR", component, message, fields)
+}

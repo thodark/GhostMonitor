@@ -1,0 +1,143 @@
+// GhostMonitor — Stage 3 Real GPU Telemetry Module (NVIDIA NVML + Extensible Vendor Architecture)
+// Normalizes primary NVIDIA NVML readings alongside DXGI-enumerated AMD/Intel adapters.
+// Strictly distinguishes Unavailable sensors from numeric 0.
+
+fn round1(v: f64) -> f64 = math.floor(v * 10.0 + 0.5) / 10.0
+fn round2(v: f64) -> f64 = math.floor(v * 100.0 + 0.5) / 100.0
+
+fn clamp_pct(v: f64) -> f64 {
+    if v < 0.0 { return 0.0 }
+    if v > 100.0 { return 100.0 }
+    v
+}
+
+fn sensor_ok(val) -> Map {
+    #{"status": "available", "value": val, "reason": nil}
+}
+
+fn sensor_unavailable(reason: str) -> Map {
+    #{"status": "unavailable", "value": nil, "reason": reason}
+}
+
+fn bytes_to_mib(b: f64) -> f64 = round1(b / 1048576.0)
+
+pub fn process_gpus(raw_gpus) -> Map {
+    if raw_gpus == nil or raw_gpus.len == 0 {
+        reason := "No supported GPU detected"
+        return #{
+            "available": false,
+            "primary_index": -1,
+            "primary": nil,
+            "gpus": [],
+            "utilization_pct": sensor_unavailable(reason),
+            "vram_used_mib": sensor_unavailable(reason),
+            "vram_total_mib": sensor_unavailable(reason),
+            "vram_pct": sensor_unavailable(reason),
+            "temperature_c": sensor_unavailable(reason),
+            "clock_mhz": sensor_unavailable(reason),
+            "power_watts": sensor_unavailable(reason)
+        }
+    }
+
+    mut out := []
+    mut primary_idx := 0
+
+    for i in 0..raw_gpus.len {
+        g := raw_gpus[i]
+        name := if g.has("name") and g["name"] != nil { str(g["name"]) } else { "Unknown GPU" }
+        vendor := if g.has("vendor") and g["vendor"] != nil { str(g["vendor"]) } else { "Unknown" }
+        provider := if g.has("provider") and g["provider"] != nil { str(g["provider"]) } else { "Unknown" }
+        is_nvml := provider == "NVML"
+
+        if is_nvml and primary_idx == 0 and i > 0 {
+            primary_idx = i
+        }
+
+        unavail_reason := if is_nvml {
+            "Metric not exposed by this NVIDIA GPU/driver via NVML"
+        } else {
+            "Live telemetry requires vendor plugin (AMD ADLX / Intel IGCL)"
+        }
+
+        util := if g.has("utilization_pct") and g["utilization_pct"] != nil {
+            sensor_ok(round1(clamp_pct(float(g["utilization_pct"]))))
+        } else {
+            sensor_unavailable(unavail_reason)
+        }
+
+        has_total := g.has("vram_total_bytes") and g["vram_total_bytes"] != nil and float(g["vram_total_bytes"]) > 0.0
+        has_used := g.has("vram_used_bytes") and g["vram_used_bytes"] != nil
+
+        vram_total_mib := if has_total {
+            sensor_ok(bytes_to_mib(float(g["vram_total_bytes"])))
+        } else {
+            sensor_unavailable(unavail_reason)
+        }
+
+        vram_used_mib := if has_used {
+            sensor_ok(bytes_to_mib(float(g["vram_used_bytes"])))
+        } else {
+            sensor_unavailable(unavail_reason)
+        }
+
+        vram_pct := if has_total and has_used {
+            t := float(g["vram_total_bytes"])
+            u := float(g["vram_used_bytes"])
+            sensor_ok(round1(clamp_pct((u / t) * 100.0)))
+        } else {
+            sensor_unavailable(unavail_reason)
+        }
+
+        temp_c := if g.has("temperature_c") and g["temperature_c"] != nil and float(g["temperature_c"]) > 0.0 and float(g["temperature_c"]) < 130.0 {
+            sensor_ok(round1(float(g["temperature_c"])))
+        } else {
+            reason_t := if g.has("temperature_c") and g["temperature_c"] != nil and float(g["temperature_c"]) <= 0.0 {
+                "GPU thermal sensor inactive (Optimus/low-power sleep state)"
+            } else {
+                unavail_reason
+            }
+            sensor_unavailable(reason_t)
+        }
+
+        clock_mhz := if g.has("clock_mhz") and g["clock_mhz"] != nil {
+            sensor_ok(round1(float(g["clock_mhz"])))
+        } else {
+            sensor_unavailable(unavail_reason)
+        }
+
+        power_w := if g.has("power_watts") and g["power_watts"] != nil {
+            sensor_ok(round2(float(g["power_watts"])))
+        } else {
+            sensor_unavailable(unavail_reason)
+        }
+
+        out.push(#{
+            "index": i,
+            "name": name,
+            "vendor": vendor,
+            "provider": provider,
+            "utilization_pct": util,
+            "vram_used_mib": vram_used_mib,
+            "vram_total_mib": vram_total_mib,
+            "vram_pct": vram_pct,
+            "temperature_c": temp_c,
+            "clock_mhz": clock_mhz,
+            "power_watts": power_w
+        })
+    }
+
+    primary := out[primary_idx]
+    #{
+        "available": true,
+        "primary_index": primary_idx,
+        "primary": primary,
+        "gpus": out,
+        "utilization_pct": primary["utilization_pct"],
+        "vram_used_mib": primary["vram_used_mib"],
+        "vram_total_mib": primary["vram_total_mib"],
+        "vram_pct": primary["vram_pct"],
+        "temperature_c": primary["temperature_c"],
+        "clock_mhz": primary["clock_mhz"],
+        "power_watts": primary["power_watts"]
+    }
+}

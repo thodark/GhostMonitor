@@ -1,0 +1,26 @@
+// GhostMonitor — Live Hardware Sensor Integration Test (CPU, GPU, RAM, Storage, Network)
+// Run with: vyloz test
+
+fn test_win32_sensor_live_full_hardware() {
+    exe := "native/ghost_win32_sensor.exe"
+    assert(fs.exists(exe), "native/ghost_win32_sensor.exe must be compiled")
+    assert(fs.exists("native/ghost_desktop_shell.exe"), "native/ghost_desktop_shell.exe must be compiled")
+
+    res := os.exec(exe, ["--once"])
+    match res {
+        Ok(proc) => {
+            assert(proc["code"] == 0, "win32 sensor must exit 0")
+            match json.parse(proc["stdout"]) {
+                Ok(data) => {
+                    assert(data["cpu"]["physical_cores"] > 0, "CPU physical_cores > 0")
+                    assert(data["memory"]["ok"] == true and data["memory"]["total_bytes"] > 0, "RAM ok")
+                    assert(data["disks"].len > 0, "Storage disks detected")
+                    assert(data["gpus"].len > 0, "At least one GPU detected (NVIDIA NVML / DXGI)")
+                    assert(data["network"].len > 0, "At least one hardware network adapter detected")
+                }
+                Err(e) => assert(false, "invalid JSON from sensor: $e")
+            }
+        }
+        Err(e) => assert(false, "failed to invoke sensor: $e")
+    }
+}

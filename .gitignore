@@ -1,0 +1,6 @@
+dist/
+config/settings.json
+*.log
+*.tmp
+native/*.exe
+scripts/
